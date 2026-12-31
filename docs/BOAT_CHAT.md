@@ -1390,6 +1390,328 @@ exit 75: another VesselStack operation is running.
 - **Rollback:** set lookups to **On, read only**, remove each change, then turn
   changes off.
 
+## Connect your own AI app
+
+> [!NOTE]
+> Unreleased. Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server
+> on a development Mac, with a stand-in for Boat Chat and made-up data, and
+> listed the tools. Neither has asked for a reading. A real Pi, a real tailnet
+> and a real heater are untried.
+
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
+
+### What it does and what it does not do
+
+You can ask about your boat from **Claude Code** or **Codex CLI** on your own
+computer. It is off by default. The app asks the boat for readings, history,
+maintenance and passages from your documents. If you allow it, the app can also
+propose one kind of automation, which changes nothing until you approve it.
+
+Claude Desktop, ChatGPT and websites are not supported. The app cannot switch
+anything, approve anything or edit your dashboards. This is separate from the
+Claude CLI and Codex CLI providers that answer inside Boat Chat: those do not
+use [boat lookups](#boat-lookups).
+
+### What a connected app receives
+
+What the app looks up leaves the boat. It goes to the app, and from there to the
+AI company it uses, under your account: Anthropic for Claude Code, OpenAI for
+Codex CLI. That company's terms and data retention apply. Nothing sent can be
+taken back.
+
+A connected app is treated as a hosted AI service. The 0.22.1 privacy filter
+applies: Boat Chat removes the positions and other details it recognises. Read
+[what leaves the boat with lookups](#what-leaves-the-boat-with-lookups). No
+filter catches everything: disguised values and unrecognised formats can pass
+(see the [limits](../CHANGELOG.md#limits)). Nearby vessels are sent as counts
+only. What you type into the app goes straight to its company and is not
+filtered.
+
+Turning connected apps on is its own agreement. It does not wait for the service
+you agreed for Boat Chat's own lookups.
+
+### Before you start
+
+- **Boat lookups must be on.** Read only is enough to ask questions. Proposals
+  need **Propose changes**, and [Changes](#turn-changes-on) turned on. You do not need an AI service saved in Boat Chat.
+  You can turn lookups on while you turn connected apps on.
+- **Tailscale.** The boat and your computer must be in the same tailnet, with
+  **HTTPS Certificates** enabled in the Tailscale admin console. On the boat run
+  `sudo vesselstackctl remote enable`.
+- **Without Tailscale**, use `--local` on the command line. The address then
+  works only on the boat computer itself, so the AI app has to run there.
+- **For the Control Panel**, set a Control Panel passphrase (the boat code in
+  easy sign-in mode). Turning on and adding an app need
+  [Secure app access](APPS.md) or a browser on the boat computer. Ordinary boat
+  Wi-Fi is refused, also in easy mode. Turning on Secure app access switches the
+  boat to strict sign-in.
+
+### Turn on connected apps
+
+In the Control Panel:
+
+1. Open **Connect your AI** and find **Your own AI app**.
+2. If it is shown, tick **Also turn on Boat lookups (needed for connected apps)**.
+3. Type your passphrase in **Control Panel passphrase, to turn on or change
+   access**. In easy mode the label says **Boat code**.
+4. Choose **Read only**. Choose **Let apps propose changes** only if you need
+   proposals.
+5. Wait for **On, read only.** and the **Address**. This can take a few minutes.
+
+The Control Panel publishes the address on your tailnet. Only the command line
+can start it with `--local`.
+
+Or on the boat computer:
+
+```bash
+sudo vesselstackctl agent-mcp enable --with-lookups
+sudo vesselstackctl agent-mcp status
+```
+
+Add `--propose` to allow proposals, and `--local` to keep it on the boat
+computer. Without `--with-lookups`, your Boat lookups setting stays as it is.
+
+Turning lookups on this way agrees to nothing for Boat Chat's own AI service. It
+stays paused for lookups until you agree there. Going from read only to propose
+keeps an agreement you already gave.
+
+The address is published with Tailscale on port 8791, to your tailnet only. It
+is never published to the internet.
+
+- **Operational impact:** one more small service runs, port 8791 is used on the
+  boat computer, and data leaves the boat when an app asks.
+- **Verify:** `sudo vesselstackctl agent-mcp status` shows the mode, the lookups,
+  the address and the apps with a working key.
+- **Rollback:** choose **Turn off**, or run
+  `sudo vesselstackctl agent-mcp disable`. Before you go back to an older
+  release, run `sudo vesselstackctl agent-mcp disable` and then
+  `sudo vesselstackctl agent client revoke --all`. See
+  [going back](#go-back-to-an-older-release).
+
+### Add an app
+
+Give each computer and app its own key. You can have eight working keys.
+
+1. In **Your own AI app**, under **Add an app**, type a **Name, such as laptop**.
+2. Choose how long **Its key lasts**: 90 days (default), 30 days or 365 days.
+3. Type your passphrase and choose **Add app**.
+4. The key is shown **once**. Use **Copy the key** and keep it in your password
+   manager.
+
+Or on the boat computer:
+
+```bash
+sudo vesselstackctl agent client add NAME --days 90
+```
+
+Then, in a macOS or Linux terminal on the computer that runs the AI app, run this
+line. Paste the key and press Enter. Nothing shows, and the key stays out of your
+shell history.
+
+```bash
+read -rs VESSELSTACK_MCP_TOKEN && export VESSELSTACK_MCP_TOKEN
+```
+
+In the same terminal, run the command for your app. Use the commands the product
+shows, which already hold your boat's address. They look like this, with
+`ADDRESS` standing for that address:
+
+```bash
+claude mcp add --transport http --scope user vesselstack ADDRESS --header 'Authorization: Bearer ${VESSELSTACK_MCP_TOKEN}'
+codex mcp add vesselstack --url ADDRESS --bearer-token-env-var VESSELSTACK_MCP_TOKEN
+```
+
+Keep the single quotes in the Claude Code command. They keep the variable's name,
+not the key, in the command and the app's settings. Start the app from that
+terminal. It reads the key from `VESSELSTACK_MCP_TOKEN` each time it starts, so
+run the `read` line again in a new terminal. Then ask "What is the boat's system
+status?". Choose **Hide the key** when you are done.
+
+### Four questions to try
+
+Check each answer against your instruments and records. An answer should say when
+its readings were taken. The app writes the answer, so it can be wrong.
+
+**"How much fuel did we use last month?"** The fuel lookup works from recorded
+history. "Last month" means the previous calendar month; "this past month" means
+the last 30 days. With no recorded data for the period, there is no total.
+
+**"When is the next engine maintenance due?"** The lookup reads the
+[maintenance schedule](#maintenance-schedule-and-engine-hours) you entered in
+VesselStack. With no schedule it says so. Without engine hours, or a recent
+running rate, it may give one answer by hours and another by date.
+
+**"How do I add a camera to my dashboard?"** The app can list your Home Assistant
+camera entities and search your documents. It gets no pictures, and no lookup can
+change a dashboard. The steps come from the AI's general knowledge. Check them
+against the Home Assistant documentation and do them yourself.
+
+**"Make a heater automation: on below 40 °F, off above 45 °F, at most 2 hours."**
+At most this makes a proposal. It is refused unless all of these are true:
+
+- apps may propose changes, Boat lookups is **Propose changes**, and
+  [Changes is turned on](#turn-changes-on);
+- the switch is under [Allowed heaters](#allowed-heaters). **No heater is allowed
+  by default**, and fuel-burning heaters are always refused;
+- the sensor's own unit is used, because nothing is converted;
+- you give the off value and the longest run time.
+
+> [!WARNING]
+> **Never rely on this for frost protection.** Read
+> [approved changes](#approved-home-assistant-changes) before you allow a heater.
+
+### Approving what an app proposes
+
+A proposal changes nothing until you approve it. Open **Connect your AI**, then
+**Changes**, read the card, tick the statement about the switch and choose
+**Approve**. In strict mode, use the secure Control Panel or the boat computer.
+In easy mode you can also use a signed-in device on the boat network. A heater
+also needs your passphrase.
+
+The card names its source as `Connected app: NAME`. Boat Chat does not see what
+you typed into the app. So the card says **Boat Chat reports that you did not
+give** the values, even when you did. Read every number.
+
+A proposal expires after 15 minutes. One made while you are away will usually
+expire before you can approve it. Ask again when you are back.
+
+### Stay safe
+
+- Keep the app's own permission prompts on. The app may be able to run commands
+  on your computer.
+- Commands the AI app runs can probably read the key, which is one more reason
+  to keep permission prompts on.
+- Sensor names, messages and document text from your boat are sent to the AI.
+  Text in them can mislead it.
+- Use **Read only** unless you need proposals.
+- If a laptop or a key is lost, **remove the app** at once. Turning off is not
+  enough, because keys are kept and work again when you turn it on. Also remove a
+  lost computer from your Tailscale admin console.
+
+### Remove an app or turn connected apps off
+
+**Remove.** In **Your own AI app**, choose **Remove** beside the app, or
+**Remove all apps** and **Yes, remove all**. Its next request is refused. On the
+boat computer:
+
+```bash
+sudo vesselstackctl agent client list
+sudo vesselstackctl agent client revoke NAME
+sudo vesselstackctl agent client revoke --all
+```
+
+Removing does not wait for another VesselStack task, in the Control Panel or with
+these commands. If the list of apps cannot be saved, for example on a full disk,
+the message says whether the keys still work and what to do. **Remove all apps**
+may then block every key without rewriting the list: no key works and none can be
+added. Free some space, then run `sudo vesselstackctl agent client revoke --all`.
+
+**Turn off.** Choose **Turn off**, or run
+`sudo vesselstackctl agent-mcp disable`. The address is removed. Keys are kept.
+Boat lookups stays on; change it under **Connect your AI** if you do not want it.
+
+These also remove every key: switching to strict sign-in (also when the installer
+switches), changing or clearing the Control Panel passphrase or boat code, a
+restore (which also leaves connected apps off) and uninstall. Changing only Boat Chat's own crew passphrase removes
+nothing. Backups never hold keys. `sudo vesselstackctl remote disable` removes
+the tailnet address.
+
+**Before you move the boat to another Tailscale account,** turn connected apps
+off first.
+
+**If the address cannot be confirmed gone,** access is off and port 8791 stays
+held, so no other program can take the address. Connect Tailscale first with
+`sudo tailscale up`, because the command below fails offline. While the boat is
+offline, access stays off and the port stays held, and turning off finishes once
+Tailscale is connected. Then finish with:
+
+```bash
+sudo tailscale serve --https=8791 off
+sudo vesselstackctl agent-mcp disable
+```
+
+If the command names another step, follow what it prints.
+
+**Uninstall stops in that case.** The keys are already deleted and nothing else
+is removed. Finish with the two commands above and run
+`sudo vesselstackctl uninstall` again, with the same options. Or remove Tailscale
+completely with `sudo apt-get purge tailscale`, including its saved state in
+`/var/lib/tailscale`, and run uninstall again.
+
+### Fix problems with a connected app
+
+Start on the boat computer:
+
+```bash
+sudo vesselstackctl agent-mcp status
+sudo vesselstackctl doctor
+sudo vesselstackctl logs mcp
+```
+
+`status` prints a **Problem** line with the command to run when it finds one.
+
+| What you see | What to do |
+|---|---|
+| "That token is not accepted." | The key was removed or has expired, or the app was started without `VESSELSTACK_MCP_TOKEN`. Run the `read` line again, or add the app again. |
+| "Too many requests. Try again in a minute." | Wait a minute. |
+| "This app has used its 600 requests in 24 hours. Try again later." | Wait. Requests free up again 24 hours after they were made. |
+| Codex: "Environment variable VESSELSTACK_MCP_TOKEN ... is not set" | Codex was started in a terminal without the key. Run the `read` line there, then start Codex from that terminal. |
+| "The boat's clock looks wrong." when you add an app, or keys refused because of the boat's clock | Choose **Remove all apps**, then add each app again. |
+| "Too many proposals. Try again later." | Wait. All apps share this limit, and refused proposals count. |
+| "The boat is busy with other lookups." | Ask again shortly, or ask one thing at a time. |
+| "Boat lookups are turned off on this boat." | Turn lookups on. An app that is starting may only report that it cannot connect. |
+| "Boat Chat is not running" or "Boat Chat did not answer." | Check Boat Chat in the Control Panel. |
+| "Changes are not turned on on this boat." | [Turn changes on](#turn-changes-on), or keep to questions. |
+| "The proposal may have been sent." | Look in **Changes** before you ask again. |
+| "Sign-in is being reset on the boat." | Try again shortly. |
+| "This address is not allowed." | The boat's tailnet name may have changed. See below. |
+| "Connected apps are off." | Turn connected apps on before you add one. |
+
+**Limits.** Each app can make 30 requests a minute and 600 a day, counting the
+requests it makes to connect. All apps together can make 60 lookups a minute, two
+at a time. A lookup has 30 seconds. All apps together can make 3 proposals in 15
+minutes and 6 in an hour. A time-out or `busy` on two lookups at once can mean the
+Pi is slow.
+
+**A renamed tailnet name.** Run `sudo vesselstackctl agent-mcp enable` again,
+with `--propose` if you use proposals. It removes the old address and publishes
+the new one. Then point each app at the new address. If Tailscale will not remove
+the old one, rename the machine back in the Tailscale admin console, run
+`sudo vesselstackctl agent-mcp disable`, then rename it again.
+
+The boat keeps a short access log of times, app ids, lookup names and whether
+they worked. It holds no questions, results or keys.
+
+### Go back to an older release
+
+**Before** you install or restore an older release, run these two commands, in
+this order:
+
+```bash
+sudo vesselstackctl agent-mcp disable
+sudo vesselstackctl agent client revoke --all
+```
+
+An older release does not know about connected apps or their keys. It cannot
+remove the tailnet address or stop the service that holds port 8791. Changing
+the passphrase or uninstalling there would not remove the keys, and they would
+work again after a later upgrade until they expire.
+
+If you have already gone back, connect Tailscale (`sudo tailscale up`), because
+the next command fails offline. Then run `sudo tailscale serve --https=8791 off`,
+and then
+`sudo systemctl disable --now vesselstack-agent-mcp.socket vesselstack-agent-mcp.service`.
+After you upgrade again, run `sudo vesselstackctl agent client revoke --all`.
+
+### Not tested yet
+
+Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
+development Mac, with a stand-in for Boat Chat and made-up data, and listed the
+tools. Neither has asked for a reading. A real Pi, a real tailnet and a real
+heater are untried. The tests use stand-ins and fictional data.
+For your first real try, follow the
+[field check](MCP-FIELD-CHECK.md).
+
 ## Automatic telemetry refresh
 
 `TELEMETRY_INDEXER_ENABLE=true` controls two schedules. The sample timer gathers

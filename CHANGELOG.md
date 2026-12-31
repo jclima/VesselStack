@@ -5,7 +5,33 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+**Connect your own AI app.** You can ask about your boat from Claude Code or
+Codex CLI on your own computer, over your tailnet or on the boat computer. It is
+off by default. An app can read what Boat lookups returns and, if you allow it,
+propose an automation that changes nothing until you approve it. Claude Desktop,
+ChatGPT and websites are not supported. See
+[the guide](docs/BOAT_CHAT.md#connect-your-own-ai-app).
+
+- **Operational impact:** what an app looks up goes to the AI company it uses,
+  under that company's terms. The 0.22.1 privacy filter applies. The update
+  installs one more service and a `vesselstack-agent` account, both unused until
+  you turn it on. It then uses port 8791. Changing the Control Panel passphrase
+  or boat code, switching to strict sign-in (also by the installer) and a restore
+  remove every connected app.
+- **Limits:** no filter catches everything. A proposal expires after 15 minutes,
+  so one made while you are away usually expires. No heater is allowed by default.
+  Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
+  development Mac, with a stand-in for Boat Chat and made-up data, and listed
+  the tools. Neither has asked for a reading. A real Pi, a real tailnet and a
+  real heater are untried.
+- **Verify:** `sudo vesselstackctl agent-mcp status`, then the
+  [field check](docs/MCP-FIELD-CHECK.md).
+- **Rollback:** before you go back to an older release, run
+  `sudo vesselstackctl agent-mcp disable` and then
+  `sudo vesselstackctl agent client revoke --all`. An older release does not know
+  these keys: changing the passphrase or uninstalling there would not remove
+  them, and they would work again after a later upgrade until they expire.
+  Removing a published address needs Tailscale connected.
 
 ## 0.22.1 - 2026-12-31
 

@@ -69,6 +69,15 @@ except ImportError:
     _changes_spec.loader.exec_module(agent_changes)
 
 try:
+    import agent_mcp
+except ImportError:
+    _mcp_spec = importlib.util.spec_from_file_location("vesselstack_agent_mcp",
+                                                       Path(__file__).with_name("agent_mcp.py"))
+    assert _mcp_spec and _mcp_spec.loader
+    agent_mcp = importlib.util.module_from_spec(_mcp_spec)
+    _mcp_spec.loader.exec_module(agent_mcp)
+
+try:
     from equipment import discover as equipment_discover, setup_observations, display_reading, discover_signalk
     from equipment import read_feed as equipment_read_feed, configured_url as equipment_configured_url, HOME_ASSISTANT_BODY as EQUIPMENT_HA_BODY
     from equipment import FeedAuthorizationError as EQUIPMENT_AUTH_ERROR, SIGNALK_PATHS as EQUIPMENT_SIGNALK_PATHS, SIGNALK_BODY as EQUIPMENT_SIGNALK_BODY
@@ -358,6 +367,7 @@ REVIEWED_RELEASE_ROOT = Path(
 )
 AGENT_WRITE_SOCKET = os.environ.get("AGENT_WRITE_SOCKET", agent_changes.SOCKET)
 AGENT_JOB = agent_changes.Job()
+AGENT_MCP_JOB = agent_mcp.Job()
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8780
 RUNNING_IDENTITY = running_identity(ROOT)
@@ -1390,6 +1400,14 @@ def lowers_backup_keep(updates: dict[str, Any]) -> bool:
     return int(new) < int(stored)
 
 
+def raise_lookups(level: str) -> None:
+    """For `vesselstackctl agent-mcp enable --with-lookups`, which holds the lifecycle lock: Boat lookups through
+    the normal settings path, without agreeing to send data for any AI service."""
+    if level not in ("read", "propose"):
+        raise ValueError("level must be read or propose")
+    _update_configuration({"BOAT_CHAT_AGENT_TOOLS": level}, agree=False)
+
+
 def update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     slot_fd = take_lifecycle_slot()
     try:
@@ -1402,7 +1420,7 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
 MIN_CHAT_ACCESS_TOKEN = 16
 
 
-def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
+def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None, *, agree: bool = True) -> str:
     saved_chat_keys: set[str] = set()
     vessel = parse_env(VESSEL_ENV)
     previous_ha_bind = vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0")
@@ -1455,7 +1473,7 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
         if not agent_lookups_on(after):
             destination = ""
         elif agreed or not agent_lookups_on(before):
-            destination = agent_destination_of(after)
+            destination = agent_destination_of(after) if agree else ""
         else:
             destination = None
         if destination is not None:
@@ -3511,7 +3529,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     LOGIN_THROTTLE.success(attempt)
                 try:
                     checked = vsauth.check_new_code(new) if store.easy else vsauth.check_new_passphrase(new)
-                    revoked = store.set_passphrase(checked, keep_device=current, expect_hash=before)
+                    # Connected AI apps are removed with the change itself; it stands either way.
+                    with vsauth.panel_passphrase_change(store) as apps:
+                        revoked = store.set_passphrase(checked, keep_device=current, expect_hash=before)
                 except vsauth.PassphraseChanged:
                     self.send_json(409, {"error": "passphrase changed, try again"})
                     return
@@ -3524,6 +3544,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     except (vsauth.AuthError, vsauth.StoreError, OSError):
                         result["note"] = ("The boat code changed here, but Boat Chat did not get it. On the boat computer run: "
                                           "sudo vesselstackctl passphrase sync boat")
+                # The new passphrase stands whatever happens here; the owner is told if an app may still connect.
+                left = ""
+                if apps.left:
+                    left = agent_mcp.PASSPHRASE_BLOCKED if apps.blocked else agent_mcp.PASSPHRASE_NOT_REVOKED
+                if left:
+                    changed = "Your boat code changed." if store.easy else "Your passphrase changed."
+                    result["note"] = " ".join(part for part in (result.get("note"), changed, left) if part)
                 self.send_json(200, result)
             else:
                 self.send_json(404, {"error": "Not found"})
@@ -3810,6 +3837,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self.get_agent_changes()
             elif path == "/api/agent/changes/heater-candidates":
                 self.send_json(*agent_changes.heater_candidates(AGENT_WRITE_SOCKET))
+            elif path == "/api/agent/mcp":
+                self.get_agent_mcp()
             elif path == "/api/config":
                 self.send_json(200, self.configuration_payload())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
@@ -4011,6 +4040,65 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 answer = answer[0], {**answer[1], "error": answer[1]["error"].replace("Control Panel passphrase", "boat code")}
             self.send_json(*answer)
 
+    def get_agent_mcp(self) -> None:
+        result = agent_mcp.status(CTL, child_environment())
+        result.update(secure=self.changes_secure(), allow_secure=self.heater_allow_secure(),
+                      passphrase_set=bool(auth_store().passphrase_set()), job=AGENT_MCP_JOB.state())
+        self.send_json(200, result)
+
+    def post_agent_mcp(self, route: str, payload: dict[str, Any]) -> None:
+        """POST /api/agent/mcp/...: an Origin header always.  Giving or widening access also needs the place a heater
+        may be allowed from and the passphrase; removing it needs only where an approval may be made."""
+        if route not in {"add", "revoke", "switch"}:
+            self.send_json(404, {"error": "Not found"})
+            return
+        mode = payload.get("mode") if route == "switch" else None
+        if route == "switch" and mode not in agent_mcp.MODES:
+            raise ValueError("mode must be off, read or propose")
+        widens = route == "add" or mode in {"read", "propose"}
+        # Before the passphrase is read or anything is run.
+        if widens and not (self.headers.get("Origin") and self.heater_allow_secure()):
+            note = agent_changes.ALLOW_EASY_NOTE if easy_sign_in() else ""
+            self.send_json(403, {"error": agent_mcp.NOT_SECURE + note, "reason": "not_secure"})
+            return
+        if not self.headers.get("Origin") or not self.changes_secure():
+            self.send_json(403, {"error": self.locked_message(agent_changes.NOT_SECURE), "reason": "not_secure"})
+            return
+        if route == "revoke":
+            self.send_json(*agent_mcp.revoke(payload, vsauth.apps_directory(), child_environment()))
+            return
+        expected = {"name", "days", "passphrase"} if route == "add" else {"mode", "passphrase"} if widens else {"mode"}
+        with_lookups = payload.get("with_lookups", False) if route == "switch" and widens else False
+        if with_lookups is not False:
+            expected = expected | {"with_lookups"}
+        if set(payload) != expected or type(with_lookups) is not bool:
+            raise ValueError("That request was not accepted. Reload this page and try again.")
+        wanted = agent_mcp.valid_add(payload) if route == "add" else None
+        if route == "add" and wanted is None:
+            status, message = agent_mcp.REFUSED["bad_name" if payload.get("days") in agent_mcp.DAYS else "bad_days"]
+            self.send_json(status, {"error": message, "reason": "refused"})
+            return
+        if widens:
+            subject = self.gateway_subject()
+            if not subject:
+                raise ValueError("Sign in again.")
+            record = vsauth.panel_record(auth_store())  # before the check, to see a change made from here on
+            if not self._check_secure_access_passphrase(payload, subject, missing="Set a Control Panel passphrase in Settings before connecting your own AI app."):
+                return
+        if route == "add":
+            status, answer = agent_mcp.add(wanted[0], wanted[1], CTL, child_environment())
+            # No lock is held across the slow add; the passphrase is looked at again instead. A change written
+            # after this look finds the new app in the list and removes it (vsauth.panel_passphrase_change).
+            directory = vsauth.apps_directory()
+            changed = vsauth.panel_record(auth_store()) != record
+            if status == 200 and (vsauth.apps_removal_pending(directory) or changed):
+                status, answer = agent_mcp.withdraw(answer, "boat code" if easy_sign_in() else "passphrase",
+                                                    directory, child_environment(),
+                                                    not changed and vsauth.apps_blocked(directory))
+            self.send_json(status, answer)
+        else:
+            self.send_json(*agent_mcp.switch(mode, AGENT_MCP_JOB, CTL, child_environment(), with_lookups))
+
     def get_backups(self) -> None:
         status = backup_status()
         # A saved change may still be awaiting Apply. Show the running timer
@@ -4153,6 +4241,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/auth/"):
                 self.post_auth(path, payload)
+                return
+            if path.startswith("/api/agent/mcp/"):
+                self.post_agent_mcp(path[len("/api/agent/mcp/"):], payload)
                 return
             if path.startswith("/api/agent/changes/"):
                 self.post_agent_changes(path[len("/api/agent/changes/"):], payload)
@@ -4355,6 +4446,8 @@ def main() -> None:
     if not settings.get("CONTROL_PANEL_TOKEN"):
         raise SystemExit("CONTROL_PANEL_TOKEN is required")
     server = ControlPanelServer((host, port), ControlPanelHandler)
+    if vsauth is not None:  # a removal of connected apps that was interrupted; never delays startup
+        threading.Thread(target=vsauth.finish_apps_removal, daemon=True).start()
     print(f"VesselStack Control Panel listening on http://{host}:{port}", flush=True)
     server.serve_forever()
 

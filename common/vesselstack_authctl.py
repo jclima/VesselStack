@@ -7,6 +7,7 @@ input or a hidden prompt, never from argv.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import importlib.util
@@ -18,6 +19,7 @@ from typing import Any, TextIO
 
 SCOPES = ("panel", "chat")
 EXIT_ALREADY_SET = 3  # set-hash --if-unset found a passphrase already stored
+EXIT_APPS_LEFT = 5    # the passphrase change was made, but connected AI apps may still be connected
 
 
 def load_auth() -> Any:
@@ -100,10 +102,21 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
         for url in auth.pairing_urls("x", host, port)["urls"]:
             out.write(url.split("/#", 1)[0] + "\n")
         return 0
+    if (group, verb, rest) == ("apps", "finish", []):
+        if auth.finish_apps_removal():
+            return 0
+        if auth.apps_blocked(auth.apps_directory()):
+            err.write("No app key works now, but the list of connected AI apps still has to be cleaned up. When there "
+                      "is space on the boat computer, run: sudo vesselstackctl agent client revoke --all\n")
+        else:
+            err.write("Connected AI apps still have to be removed. Run: sudo vesselstackctl agent client revoke --all\n")
+        return EXIT_APPS_LEFT
     try:
         stores = stores_for(auth)
         if group == "passphrase":
-            return passphrase_command(auth, stores, verb, rest, stdin, out, err)
+            left: list[bool] = []
+            code = passphrase_command(auth, stores, verb, rest, stdin, out, err, left)
+            return EXIT_APPS_LEFT if left and code == 0 else code
         if group == "devices":
             return devices_command(auth, stores, verb, rest, out, err)
         if (group, verb, rest) == ("store", "check", []):
@@ -285,7 +298,8 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
         if (group, verb) == ("passphrase", "set-hash"):
             extra = {"expect_hash": payload["expect_hash"]} if "expect_hash" in payload else {}
             keep = payload.get("keep_device")
-            revoked = store.set_passphrase_hash(payload.get("hash"), keep_device=keep if isinstance(keep, str) else None, **extra)
+            with removing_apps(auth, stores, scope, sys.stderr, []):
+                revoked = store.set_passphrase_hash(payload.get("hash"), keep_device=keep if isinstance(keep, str) else None, **extra)
             return reply({"ok": True, "revoked": revoked})
         if (group, verb) == ("owner-hash", "set") and scope == "chat" and "hash" in payload:
             keep = payload.get("keep_device")
@@ -293,7 +307,9 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
                                            keep_device=keep if isinstance(keep, str) else None)
             return reply({"ok": True, "revoked": revoked})
         if (group, verb) == ("passphrase", "clear"):
-            return reply({"ok": True, "revoked": store.clear_passphrase()})
+            with removing_apps(auth, stores, scope, sys.stderr, []):
+                revoked = store.clear_passphrase()
+            return reply({"ok": True, "revoked": revoked})
         if (group, verb) == ("devices", "revoke") and isinstance(payload.get("id"), str):
             return reply({"ok": True, "found": store.revoke(payload["id"])})
         if (group, verb) == ("devices", "revoke-all"):
@@ -312,7 +328,7 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
         return reply({"ok": False, "kind": "store", "message": str(exc)}, 2)
 
 
-def boat_command(auth: Any, stores: dict[str, Any], verb: str, out: TextIO, err: TextIO) -> int:
+def boat_command(auth: Any, stores: dict[str, Any], verb: str, out: TextIO, err: TextIO, left: list[bool]) -> int:
     """``passphrase generate|sync boat`` for the installer and ``vesselstackctl access``. ``generate`` is easy mode
     only; in strict mode ``sync`` removes the owner code from Boat Chat."""
     panel = stores["panel"]
@@ -324,7 +340,8 @@ def boat_command(auth: Any, stores: dict[str, Any], verb: str, out: TextIO, err:
             err.write("A boat code is already set; nothing was changed. To change it: vesselstackctl passphrase set boat\n")
             return 3
         code = auth.new_boat_code()
-        panel.set_passphrase(code, expect_hash=None)
+        with removing_apps(auth, stores, "panel", err, left):
+            panel.set_passphrase(code, expect_hash=None)
         # Shown before Boat Chat is updated: a failure there must not lose the only copy.
         out.write(f"\nBoat code: {code}\nWrite it down. It opens the Control Panel and Boat Chat.\n"
                   "Change it with: sudo vesselstackctl passphrase set boat\n\n")
@@ -334,7 +351,26 @@ def boat_command(auth: Any, stores: dict[str, Any], verb: str, out: TextIO, err:
     return 0
 
 
-def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[str], stdin: TextIO, out: TextIO, err: TextIO) -> int:
+@contextlib.contextmanager
+def removing_apps(auth: Any, stores: dict[str, Any], scope: str, err: TextIO, left: list[bool]):
+    """Around one write of a passphrase.  Only the Control Panel's removes connected AI apps."""
+    if scope != "panel":
+        yield
+        return
+    apps = None
+    try:
+        with auth.panel_passphrase_change(stores["panel"]) as apps:
+            yield
+    finally:
+        if apps is not None and apps.removed:
+            err.write(auth.APPS_REMOVED + "\n")
+        if apps is not None and apps.left:
+            err.write((auth.APPS_LEFT_BLOCKED if apps.blocked else auth.APPS_LEFT) + "\n")
+            left.append(True)
+
+
+def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[str], stdin: TextIO, out: TextIO, err: TextIO,
+                       left: list[bool]) -> int:
     if verb == "status":
         if not scope_ok(rest[:1], err, required=False) or len(rest) > 1:
             return 2
@@ -346,12 +382,13 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
         if rest != ["boat"]:
             err.write(usage())
             return 2
-        return boat_command(auth, stores, verb, out, err)
+        return boat_command(auth, stores, verb, out, err, left)
     if verb == "clear":
         if len(rest) != 1 or rest[0] not in SCOPES:
             err.write(usage())
             return 2
-        revoked = stores[rest[0]].clear_passphrase()
+        with removing_apps(auth, stores, rest[0], err, left):
+            revoked = stores[rest[0]].clear_passphrase()
         extra = " The long token still works." if rest[0] == "panel" else " The Access code still works."
         if rest[0] == "chat" and stores["chat"].easy and stores["chat"].owner_code_set():
             out.write(f"Boat Chat crew passphrase removed; {revoked} signed-in device(s) revoked. The owner's boat code still works.\n")
@@ -383,8 +420,9 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
                           "The two passphrases differ; nothing was changed.\n")
                 return 1
         if scope == "boat":
-            return set_boat_code(auth, stores, first, out, err)
-        revoked = stores[scope].set_passphrase(first)
+            return set_boat_code(auth, stores, first, out, err, left)
+        with removing_apps(auth, stores, scope, err, left):
+            revoked = stores[scope].set_passphrase(first)
         out.write(f"{NAMES[scope]} passphrase set; {revoked} previously signed-in device(s) revoked.\n")
         if scope == "panel":
             follow_panel_change(stores, out)
@@ -398,13 +436,15 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
         scope, hash_line = positional[0], stdin.readline().strip()
         if flags:
             try:
-                revoked = stores[scope].set_passphrase_hash(hash_line, expect_hash=None)
+                with removing_apps(auth, stores, scope, err, left):
+                    revoked = stores[scope].set_passphrase_hash(hash_line, expect_hash=None)
             except auth.PassphraseChanged:
                 err.write(f"A {NAMES[scope]} passphrase is already set; left unchanged.\n")
                 return EXIT_ALREADY_SET
         else:
-            revoked = stores[scope].set_passphrase_hash(hash_line)
-        out.write(f"{NAMES[rest[0]]} passphrase set from a prepared hash; {revoked} previously signed-in device(s) revoked.\n")
+            with removing_apps(auth, stores, scope, err, left):
+                revoked = stores[scope].set_passphrase_hash(hash_line)
+        out.write(f"{NAMES[scope]} passphrase set from a prepared hash; {revoked} previously signed-in device(s) revoked.\n")
         if scope == "panel":
             follow_panel_change(stores, out)
         return 0
@@ -412,8 +452,9 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
     return 2
 
 
-def set_boat_code(auth: Any, stores: dict[str, Any], code: str, out: TextIO, err: TextIO) -> int:
-    revoked = stores["panel"].set_passphrase(code)
+def set_boat_code(auth: Any, stores: dict[str, Any], code: str, out: TextIO, err: TextIO, left: list[bool]) -> int:
+    with removing_apps(auth, stores, "panel", err, left):
+        revoked = stores["panel"].set_passphrase(code)
     out.write(f"Control Panel boat code set; {revoked} previously signed-in device(s) revoked.\n")
     if not stores["chat"].path.parent.is_dir():
         out.write("Boat Chat has no sign-in directory here, so only the Control Panel was changed.\n")

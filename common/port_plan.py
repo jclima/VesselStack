@@ -55,6 +55,8 @@ def endpoints(settings: dict[str, str], app: str = "") -> list[dict]:
     add("control-panel", "Control Panel", cfg.get("CONTROL_PANEL_HOST", "127.0.0.1"),
         cfg.get("CONTROL_PANEL_PORT", 8780))
     add("boat-chat", "Boat Chat", cfg.get("BOAT_CHAT_HOST", "0.0.0.0"), config_registry.effective_chat_port(cfg))
+    if cfg.get("AGENT_MCP_MODE") in ("read", "propose"):
+        add("agent-mcp", "Connected AI apps", "127.0.0.1", 8791)
     if cfg.get("SIGNALK_MODE") in ("docker", "native"):
         add("signalk", "Signal K", "0.0.0.0", 3000)
     if cfg.get("SECURE_APP_ACCESS") == "true":
@@ -84,6 +86,12 @@ def check(settings: dict[str, str], root: Path, app: str = "", warnings: list | 
     (another copy on another port) are added to ``warnings`` when it is given.
     ``repairing``: the installer is about to rewrite config/boat-chat.env (see load_effective_chat_endpoint)."""
     cfg = settings.copy()
+    if repairing:  # the installer keeps the installed connected-apps mode, whatever its input says
+        try:
+            installed = {row.key: row.value for row in env_file.load(root / "config" / "vesselstack.env")}
+        except (OSError, env_file.EnvFileError):
+            installed = {}
+        cfg["AGENT_MCP_MODE"] = installed.get("AGENT_MCP_MODE", "")
     chat = config_registry.load_effective_chat_endpoint(root, data=settings.get("VESSELSTACK_DATA"),
                                                         repairing=repairing)
     cfg.setdefault("BOAT_CHAT_PORT", str(chat["port"]))

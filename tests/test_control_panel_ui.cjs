@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, renderAddress, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, renderSecureAccess, secureAccessOperation, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, renderAddress, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, renderSecureAccess, secureAccessOperation, loadOwnAi, leaveOwnAi, resetOwnAi, ownAdd, ownSwitch, ownRevoke, ownCopy, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
 const sourceWithContainers = source.replace('leaveAgentChanges };', 'leaveAgentChanges, containerCard, renderContainers, loadContainers, containerEvents };');
 const nodes = new Map();
 
@@ -3705,6 +3705,278 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(html, /id="ah-alert" role="alert"/);
     assert.match(html, /<label for="ah-switch">Switch<\/label>/);
     ui.resetAgentChanges(); ui.state.token = '';
+  }
+
+  // ---- Connect your AI: Your own AI app.  Every name, address and key here is fictional.
+  {
+    const ui = context.__ui;
+    const KEY = `vsmcp_a1b2c3d4_${'k'.repeat(43)}`;
+    const address = 'https://boat.tailnet-example.ts.net:8791/mcp';
+    const app = (extra = {}) => ({ id: 'a1b2c3d4', name: 'laptop', status: 'active', created: 1798000000, expires: 1805776000, last_used: null, ...extra });
+    const view = (extra = {}) => ({ available: true, problem: null, mode: 'read', lookups: 'read', effective: 'read', service: 'active', published: true, local: false, address, clients: [app()], secure: true, allow_secure: true, passphrase_set: true, job: null, ...extra });
+    let current = view();
+    let reply = () => ok({ ok: true, client: app(), token: KEY });
+    const posts = [];
+    const before = fetchImpl;
+    fetchImpl = async (path, options = {}) => {
+      if (path === '/api/agent/mcp') return ok(current);
+      if (path.startsWith('/api/agent/mcp/')) { posts.push({ path, body: JSON.parse(options.body) }); return reply(); }
+      return ok({});
+    };
+    const show = async (extra) => { current = view(extra); await ui.loadOwnAi(); };
+    const text = (id) => node(id).textContent;
+    const add = async () => {
+      node('#am-name').value = 'laptop'; node('#am-days').value = '30'; node('#am-pass').value = 'example passphrase words';
+      await ui.ownAdd({ preventDefault() {} });
+    };
+    ui.state.token = 'example'; ui.state.accessMode = 'strict'; ui.resetOwnAi();
+
+    await show();
+    assert.equal(text('#am-state'), 'On, read only.');
+    assert.match(text('#am-address'), /tailnet/);
+    assert.match(text('#am-lookups'), /read only.*tick the box below/);
+    assert.equal(node('#am-locked').hidden, true);
+    assert.equal(node('#am-form').hidden, false);
+    assert.equal(node('#am-read').attrs['aria-pressed'], 'true');
+    assert.match(node('#am-list').children[0].textContent, /laptop.*Never used/);
+
+    await show({ mode: 'off', lookups: 'off', clients: [] });
+    assert.match(text('#am-state'), /^Off\./);
+    assert.match(text('#am-lookups'), /Boat lookups is off/);
+    assert.equal(node('#am-form').hidden, true);
+    assert.equal(node('#am-empty').hidden, false);
+    assert.equal(node('#am-remove-all').hidden, true);
+
+    await show({ mode: 'propose', lookups: 'propose', service: 'failed', problem: '<b>not html</b>' });
+    assert.match(text('#am-state'), /may propose changes.*not running/);
+    assert.equal(node('#am-lookups').hidden, true);
+    assert.equal(text('#am-problem'), '<b>not html</b>');
+
+    await show({ allow_secure: false });
+    assert.match(text('#am-locked'), /secure connection.*sudo vesselstackctl agent client add NAME/);
+    assert.equal(node('#am-form').hidden, true);
+    assert.equal(node('#am-read').disabled, true);
+    assert.equal(node('#am-off').disabled, false, 'turning off stays possible');
+
+    await show({ allow_secure: false, mode: 'off' });
+    assert.match(text('#am-locked'), /sudo vesselstackctl agent-mcp enable$/);
+
+    await show({ passphrase_set: false });
+    assert.match(text('#am-locked'), /Set a Control Panel passphrase/);
+    await show({ secure: false, allow_secure: false });
+    assert.equal(node('#am-off').disabled, true);
+
+    await show({ clients: [app({ status: 'expired' }), app({ id: 'b1b2c3d4', name: 'gone', status: 'revoked' })] });
+    assert.equal(node('#am-list').children.length, 1, 'removed apps are not listed');
+    assert.match(node('#am-list').children[0].textContent, /Expired/);
+    await show({ clients: null });
+    assert.match(text('#am-empty'), /cannot be shown/);
+    assert.equal(node('#am-remove-all').hidden, false, 'a damaged list can still be replaced');
+
+    await show({ available: false, problem: 'Update VesselStack.', mode: null, clients: null, address: null });
+    assert.equal(text('#am-state'), 'Update VesselStack.');
+    assert.equal(node('#am-form').hidden, true);
+
+    // The key is shown once, as text, with commands that name the variable and not the key.
+    await show();
+    await add();
+    assert.deepEqual(posts.at(-1).body, { name: 'laptop', days: 30, passphrase: 'example passphrase words' });
+    assert.equal(node('#am-pass').value, '');
+    assert.equal(node('#am-new').hidden, false);
+    assert.equal(text('#am-key'), KEY);
+    assert.equal(text('#am-claude'), `claude mcp add --transport http --scope user vesselstack ${address} --header 'Authorization: Bearer \${VESSELSTACK_MCP_TOKEN}'`);
+    assert.equal(text('#am-codex'), `codex mcp add vesselstack --url ${address} --bearer-token-env-var VESSELSTACK_MCP_TOKEN`);
+    assert.equal(node('#am-key').innerHTML, '', 'never inserted as HTML');
+    assert.doesNotMatch(JSON.stringify(ui.state), /vsmcp_/);
+    assert.doesNotMatch(JSON.stringify(context.localStorage.values), /vsmcp_/);
+    await ui.loadOwnAi();
+    assert.equal(text('#am-key'), KEY, 'a poll leaves it in place');
+    await ui.ownCopy('#am-key');
+    assert.match(text('#am-copied'), /copy it yourself|Copied/);
+
+    ui.leaveOwnAi();
+    assert.equal(text('#am-key'), '');
+    assert.equal(text('#am-claude'), '');
+    assert.equal(node('#am-new').hidden, true);
+
+    await show({ mode: 'propose', address: 'http://127.0.0.1:8791/mcp', local: true, published: false });
+    await add();
+    assert.equal(node('#am-local').hidden, false);
+    ui.selectTab('home');
+    assert.equal(text('#am-key'), '', 'changing page clears the key');
+    await show({ address: null });
+    await add();
+    assert.equal(node('#am-steps').hidden, true);
+    assert.equal(text('#am-claude'), '');
+    ui.resetOwnAi();
+    assert.equal(text('#am-key'), '', 'signing out clears the key');
+
+    // Leaving before the reply arrives: nothing is shown, and the owner is told.
+    await show();
+    let release;
+    reply = () => new Promise((resolve) => { release = () => resolve(ok({ ok: true, client: app(), token: KEY })); });
+    const pending = add();
+    ui.leaveOwnAi();
+    release();
+    await pending;
+    assert.equal(text('#am-key'), '');
+    assert.match(text('#am-warning'), /made for laptop but not shown/);
+
+    // A lost or unreadable reply: a key may exist.  A plain refusal does not say so.
+    for (const lost of [() => { throw new TypeError('Failed to fetch'); },
+      () => ({ ok: false, status: 502, json: async () => ({ error: 'x', reason: 'maybe_added' }) }),
+      () => ({ ok: true, json: async () => { throw new Error('cut off'); } }),
+      () => ({ ok: false, status: 500, json: async () => null })]) {
+      reply = async () => lost();
+      await show(); await add();
+      assert.equal(node('#am-warning').hidden, false);
+      assert.match(text('#am-warning'), /A key may exist/);
+      assert.equal(text('#am-key'), '');
+    }
+    reply = async () => ({ ok: false, status: 409, json: async () => ({ error: 'An app with that name is already connected. Nothing was changed.', reason: 'refused' }) });
+    await add();
+    assert.equal(node('#am-warning').hidden, true);
+    assert.match(text('#am-status'), /already connected/);
+
+    // Turning off needs no passphrase; turning on does, and clears the box.
+    reply = async () => ok({ ok: true, message: 'Changing Your own AI app.', job: 3 });
+    await show();
+    posts.length = 0;
+    await ui.ownSwitch('propose');
+    assert.equal(posts.length, 0);
+    assert.match(text('#am-status'), /passphrase first/);
+    node('#am-switch-pass').value = 'example passphrase words';
+    await ui.ownSwitch('propose');
+    assert.deepEqual(posts.at(-1), { path: '/api/agent/mcp/switch', body: { mode: 'propose', passphrase: 'example passphrase words' } });
+    assert.equal(node('#am-switch-pass').value, '');
+    await show({ job: { number: 3, mode: 'propose', running: true, ok: null, message: '' } });
+    assert.match(text('#am-state'), /Turning it on/);
+    assert.equal(node('#am-off').disabled, true);
+    // Removing does not wait for the switch job.
+    assert.equal(node('#am-remove-all').disabled, false);
+    assert.equal(node('#am-remove-yes').disabled, false);
+    const row = node('#am-list').children[0].find((element) => element.tagName === 'button')[0];
+    assert.notEqual(row.disabled, true);
+    const sent = posts.length;
+    reply = async () => ok({ ok: true, message: 'Removed.' });
+    await row.onclick();
+    assert.deepEqual(posts.slice(sent), [{ path: '/api/agent/mcp/revoke', body: { id: 'a1b2c3d4' } }]);
+    await show({ mode: 'propose', job: { number: 3, mode: 'propose', running: false, ok: true, message: 'Your own AI app is on and may propose changes.' } });
+    assert.match(text('#am-status'), /may propose changes/);
+    await ui.ownSwitch('off');
+    assert.deepEqual(posts.at(-1).body, { mode: 'off' });
+    await ui.ownRevoke({ all: true });
+    assert.deepEqual(posts.at(-1), { path: '/api/agent/mcp/revoke', body: { all: true } });
+
+    // Removing another app keeps the new key on screen; removing its own clears it.
+    reply = () => ok({ ok: true, client: app(), token: KEY });
+    await show(); await add();
+    reply = async () => ok({ ok: true, message: 'Removed.' });
+    await ui.ownRevoke({ id: 'ffffffff' });
+    assert.equal(text('#am-key'), KEY);
+    await ui.ownRevoke({ id: 'a1b2c3d4' });
+    assert.equal(text('#am-key'), '');
+    // A session that ends while the key is showing takes it out of the page.
+    reply = () => ok({ ok: true, client: app(), token: KEY });
+    await add();
+    assert.equal(text('#am-key'), KEY);
+    const answering = fetchImpl;
+    fetchImpl = async (path) => (path === '/api/agent/mcp' ? { ok: false, status: 401, json: async () => ({ error: 'Sign in' }) } : ok({}));
+    await ui.loadOwnAi();
+    assert.equal(text('#am-key'), '');
+    assert.equal(text('#am-claude'), '');
+    assert.equal(node('#am-new').hidden, true);
+    assert.equal(node('#am-pass').value, '');
+    assert.equal(node('#am-switch-pass').value, '');
+    fetchImpl = answering; ui.state.token = 'example';
+
+    // A key that arrives after the session ended is never shown; the owner is only told one may exist.
+    await show();
+    node('#am-switch-pass').value = 'typed but not sent';
+    reply = () => new Promise((resolve) => { release = () => resolve(ok({ ok: true, client: app(), token: KEY })); });
+    const late = add();
+    fetchImpl = async (path, options) => (path === '/api/agent/mcp' ? { ok: false, status: 401, json: async () => ({ error: 'Sign in' }) } : answering(path, options));
+    await ui.loadOwnAi();
+    assert.equal(node('#am-switch-pass').value, '');
+    release();
+    await late;
+    assert.equal(text('#am-key'), '');
+    assert.equal(text('#am-claude'), '');
+    assert.match(text('#am-warning'), /A key may exist/);
+    fetchImpl = answering; ui.state.token = 'example';
+
+    assert.match(html.slice(html.indexOf('id="am-title"'), html.indexOf('id="am-state"')),
+      /Your boat's name, MMSI and call sign can go too if you turned on identity sharing\./);
+
+    // Unknown state: Turn off and Remove all apps are shown and can be used.
+    const section = html.slice(html.indexOf('id="am-title"'), html.indexOf('id="am-form"'));
+    assert.match(section, /<div id="am-controls">/);
+    assert.match(section, /<button type="button" id="am-off" aria-pressed="false">Turn off<\/button>/);
+    assert.match(section, /<button type="button" id="am-remove-all" class="danger">Remove all apps<\/button>/);
+    assert.ok(section.indexOf('id="am-off"') < section.indexOf('id="am-remove-all"'), 'keyboard order');
+    const usable = (why) => {
+      for (const id of ['#am-off', '#am-remove-all', '#am-remove-yes']) {
+        assert.equal(Boolean(node(id).hidden), false, `${why}: ${id} is shown`);
+        assert.equal(Boolean(node(id).disabled), false, `${why}: ${id} can be used`);
+      }
+      assert.equal(Boolean(node('#am-controls').hidden), false, why);
+      for (const mode of ['off', 'read', 'propose']) assert.equal(node(`#am-${mode}`).attrs['aria-pressed'], 'false', why);
+    };
+    const answered = fetchImpl;
+    const failing = (error) => async (path, options) => { if (path === '/api/agent/mcp') throw error; return answered(path, options); };
+    await show({ mode: 'off', clients: [], secure: false });  // hides Remove all and disables both
+    ui.resetOwnAi();
+    let answer;
+    fetchImpl = async (path, options) => (path === '/api/agent/mcp' ? new Promise((resolve) => { answer = resolve; }) : answered(path, options));
+    const first = ui.loadOwnAi();
+    usable('first request not answered yet');
+    for (const id of ['#am-read', '#am-propose', '#am-switch-pass-row']) assert.equal(node(id).hidden, true);
+    answer({ ok: false, status: 500, json: async () => ({ error: 'x' }) });
+    await first;
+    usable('first request failed');
+    for (const error of [new TypeError('Failed to fetch'), Object.assign(new Error('timed out'), { name: 'AbortError' })]) {
+      ui.resetOwnAi();
+      fetchImpl = failing(error);
+      await ui.loadOwnAi();
+      usable(error.name);
+      assert.match(text('#am-state'), /could not be checked/);
+    }
+    fetchImpl = answered;
+    await show({ available: false, problem: 'Update VesselStack.', mode: null, clients: null, address: null });
+    usable('the state could not be read');
+    assert.equal(node('#am-read').hidden, true);
+    await show({ clients: [], job: { number: 9, mode: 'read', running: true, ok: null, message: '' } });
+    assert.equal(node('#am-read').hidden, false);
+    assert.equal(node('#am-remove-all').hidden, true);
+    fetchImpl = failing(new TypeError('Failed to fetch'));
+    await ui.loadOwnAi();
+    usable('a later request failed');
+    fetchImpl = answered;
+    reply = async () => ok({ ok: true, message: 'Done.' });
+    const count = posts.length;
+    await ui.ownSwitch('off');
+    await ui.ownRevoke({ all: true });
+    assert.deepEqual(posts.slice(count).map((post) => post.body), [{ mode: 'off' }, { all: true }]);
+
+    // Boat lookups: a separate box, unticked, only while lookups are too low.
+    ui.resetOwnAi();
+    reply = async () => ok({ ok: true, message: 'Changing Your own AI app.', job: 4 });
+    await show({ mode: 'off', lookups: 'off', clients: [] });
+    assert.equal(node('#am-with-lookups-row').hidden, false);
+    assert.equal(Boolean(node('#am-with-lookups').checked), false);
+    node('#am-with-lookups').checked = true;
+    node('#am-switch-pass').value = 'example passphrase words';
+    await ui.ownSwitch('read');
+    assert.equal(posts.at(-1).body.with_lookups, true);
+    await show({ lookups: 'propose' });
+    assert.equal(node('#am-with-lookups-row').hidden, true);
+
+    assert.match(html, /Claude Desktop, ChatGPT and websites are not/);
+    assert.match(html, /Keep the app's permission prompts on/);
+    assert.match(html, /expires after 15 minutes/);
+    assert.match(html, /What leaves the boat, and to whom/);
+    assert.match(html, /also removes every app connected/);
+    ui.resetOwnAi(); ui.state.token = ''; fetchImpl = before;
   }
 
   console.log('control-panel UI regression checks passed');

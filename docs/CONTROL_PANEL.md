@@ -1176,6 +1176,17 @@ The **Changes** section of **Connect your AI** is where you approve, reject and 
 - The list shows the most recent history only, and says so.
 - **Operational impact, verify and rollback:** see [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes).
 
+### Your own AI app
+
+Unreleased. See [Connect your own AI app](BOAT_CHAT.md#connect-your-own-ai-app). It is off by default. **Claude Code** and **Codex** are the supported apps. Claude Desktop, ChatGPT and websites are not.
+
+- What the app looks up leaves the boat for the AI company it uses. The section lists what that is before you turn it on. Boat lookups caps it: off gives no boat data, read only allows no proposals. When it is too low, an unticked box, **Also turn on Boat lookups**, raises it with the choice you make; no AI service needs to be saved, and none is agreed for Boat Chat by it.
+- **Turn on, widen or add an app:** sign in, use Secure app access or a browser on the boat computer, and type your passphrase (boat code). **Turn off** and **Remove** need no passphrase and follow the approval connection rule under [Changes](#changes).
+- A new key is shown once. Its commands read it from `VESSELSTACK_MCP_TOKEN`, so it stays out of your shell history. Keep the app's permission prompts on.
+- A proposal expires after 15 minutes and is approved under **Changes** on the boat.
+- Changing the Control Panel passphrase removes every connected app. If that fails you are told, and the new passphrase stands.
+- **Verify:** **Last used** changes after the app reads something. **Roll back:** **Turn off**, or **Remove all apps**.
+
 ## Backup & recovery
 
 Open **Backups** from Home or the **More** menu on your phone. The page works without internet. In easy mode, any device signed in on the boat network can use saved copies, over unencrypted HTTP. In strict mode, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required. On a connection that may not delete saved copies, **Back up now** also deletes nothing, and saving a smaller number to keep, or replacing an invalid one, is refused.

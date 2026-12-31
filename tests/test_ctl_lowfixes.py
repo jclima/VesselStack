@@ -579,7 +579,7 @@ class WriterUnitsTests(Base):
         result = self.load()
         self.assertEqual(result.returncode, 0, result.stderr)
         units = result.stdout.split()
-        self.assertEqual(len(units), 17, units)
+        self.assertEqual(len(units), 18, units)
         self.assertEqual(units.count("vesselstack-owner-logger.service"), 1)
         self.assertEqual(units.count("vesselstack-chat.service"), 1)
         for absent in ("vesselstack-firewall.service", "vesselstack-socketcan.service", "vesselstack-bluetooth@0.service",
@@ -590,14 +590,14 @@ class WriterUnitsTests(Base):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\nexit 1\n")
         result = self.load()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(result.stdout.split()), 16)
+        self.assertEqual(len(result.stdout.split()), 17)
         self.assertNotIn("vesselstack-owner.service", result.stdout)
 
     def test_known_units_include_managed_proxies_and_exclude_owner_units(self):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\n")
         result = self.bash(extract("restore_known_units") + "\nrestore_known_units\n")
         self.assertNotIn("vesselstack-owner.service", result.stdout)
-        self.assertEqual(len(result.stdout.split()), 21)
+        self.assertEqual(len(result.stdout.split()), 23)
         self.assertIn("vesselstack-bluetooth@0.service", result.stdout)
         self.assertIn("vesselstack-bluetooth@1000.service", result.stdout)
 

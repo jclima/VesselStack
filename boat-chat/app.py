@@ -1535,7 +1535,8 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
 
 MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024  # AIS vessel trees and HA state lists are a few MB at most
-# Set only in the privacy readers: a time by which a GET must have ended, however slowly the reply arrives.
+# Set by the privacy readers and for a connected app's call: a time by which a GET or an InfluxDB query must have
+# ended, however slowly the reply arrives.
 _HTTP_GET_END: contextvars.ContextVar[float | None] = contextvars.ContextVar("boat_chat_http_get_end", default=None)
 
 
@@ -1795,19 +1796,45 @@ def stream_influx(flux: str):
     }
     payload = {"query": flux, "type": "flux"}
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-    with urllib.request.urlopen(req, timeout=25) as response:
-        reader = csv.reader(line.decode("utf-8") for line in response)
-        header: list[str] | None = None
-        for record in reader:
-            if not record:
-                header = None
-                continue
-            if record[0].startswith("#"):
-                continue
-            if header is None:
-                header = record
-                continue
-            yield dict(zip(header, record))
+    end = _HTTP_GET_END.get()
+    if end is None:
+        with urllib.request.urlopen(req, timeout=25) as response:
+            yield from _influx_rows(response)
+        return
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise socket.timeout("the query took too long")
+    watchdog = _Watchdog(remaining)
+    try:
+        with urllib.request.build_opener(*watchdog.handlers()).open(req, timeout=min(25, remaining)) as response:
+            for row in _influx_rows(response):
+                if watchdog.expired:
+                    break
+                yield row
+        # A cut socket can read as the ordinary end of the answer, and part of a CSV reply looks like all of it.
+        if watchdog.expired:
+            raise socket.timeout("the query took too long")
+    except Exception:
+        if watchdog.expired:
+            raise socket.timeout("the query took too long") from None
+        raise
+    finally:
+        watchdog.timer.cancel()
+
+
+def _influx_rows(response: Any):
+    reader = csv.reader(line.decode("utf-8") for line in response)
+    header: list[str] | None = None
+    for record in reader:
+        if not record:
+            header = None
+            continue
+        if record[0].startswith("#"):
+            continue
+        if header is None:
+            header = record
+            continue
+        yield dict(zip(header, record))
 
 
 def query_influx(flux: str) -> list[dict[str, str]]:
@@ -9426,9 +9453,11 @@ AGENT_SEED_SECONDS = 8
 AGENT_SEED_PAUSE_SECONDS = 60  # a source that timed out is not asked again for this long
 _AGENT_SEED_MAX_READS = 8  # per source, running at once
 _AGENT_SEED_LOCK = threading.Lock()
+# Connected apps and Boat Chat are remembered apart: a slow read for one does not pause the other.
+_AGENT_SEED_FOR: contextvars.ContextVar[str] = contextvars.ContextVar("boat_chat_agent_seed_for", default="chat")
 # Only timeouts are remembered.  Nothing read from a source is ever kept between questions.
-_AGENT_SEED_TIMED_OUT: dict[tuple[str, str], float] = {}
-_AGENT_SEED_READERS: dict[tuple[str, str], list[tuple[threading.Thread, float]]] = {}
+_AGENT_SEED_TIMED_OUT: dict[tuple[str, ...], float] = {}
+_AGENT_SEED_READERS: dict[tuple[str, ...], list[tuple[threading.Thread, float]]] = {}
 
 
 def _agent_seed_forget() -> None:
@@ -9458,7 +9487,8 @@ def _agent_seed_reads(reads: dict[tuple[str, str], Any]) -> dict[str, Any]:
         box.append((value, error))
 
     with _AGENT_SEED_LOCK:
-        for key, read in reads.items():
+        for source, read in reads.items():
+            key = (_AGENT_SEED_FOR.get(), *source)
             alive = [item for item in _AGENT_SEED_READERS.get(key, []) if item[0].is_alive()]
             _AGENT_SEED_READERS[key] = alive
             paused = started - _AGENT_SEED_TIMED_OUT.get(key, float("-inf")) < AGENT_SEED_PAUSE_SECONDS
@@ -9467,16 +9497,16 @@ def _agent_seed_reads(reads: dict[tuple[str, str], Any]) -> dict[str, Any]:
                 continue
             box: list = []
             thread = threading.Thread(target=contextvars.copy_context().run, args=(work, read, box),
-                                      name=f"privacy-read-{key[0]}", daemon=True)
+                                      name=f"privacy-read-{source[0]}", daemon=True)
             alive.append((thread, end))
-            running.append((key, thread, box))
+            running.append((source, key, thread, box))
             thread.start()
     answered: dict[str, Any] = {}
-    for key, thread, box in running:
+    for source, key, thread, box in running:
         thread.join(max(0.0, end - time.monotonic()))
         value, error = box[0] if box else (None, "no answer")
         if box and error is None:
-            answered[key[0]] = value
+            answered[source[0]] = value
         # Remember timeouts only: the source said so, or it gave nothing in a full-length wait.
         elif "timed out" in str(error).lower() or not box and limit >= slow:
             with _AGENT_SEED_LOCK:
@@ -10452,8 +10482,12 @@ def _tool_nearby_vessels(args: dict, caller: agent_tools.Caller) -> dict:
             holder[:] = _agent_vessel_rows(targets)
         counts = _agent_vessel_counts(targets, result.get("target_count"))
         now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-        return {"summary": f"{counts['vessel_count']} AIS vessel(s) known. Only counts are shared with a hosted model; "
-                           "the owner sees names and distances under Sources and reading times.",
+        # A connected app's reader has no Boat Chat answer in front of them to look under.
+        rest = ("Only counts are shared with a connected app; names and exact distances are not sent to it."
+                if caller.mode == "m2" else
+                "Only counts are shared with a hosted model; the owner sees names and distances under Sources "
+                "and reading times.")
+        return {"summary": f"{counts['vessel_count']} AIS vessel(s) known. {rest}",
                 "data": counts, "readings": [_agent_row("Nearby vessels on AIS", counts["vessel_count"], "", now, "Signal K AIS")],
                 "withheld": ["position"]}
     # "position_..." names would be dropped with the position itself, so ages get their own names.
@@ -10495,6 +10529,8 @@ def _tool_system_status(args: dict, caller: agent_tools.Caller) -> dict:
 
 
 def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
+    # A connected app is always a hosted caller, so its search never loads or runs an embedding model
+    # (on a Pi that can exhaust the memory or outlast the call).
     found = _agent_source("The document index", lambda: search_hosted_docs(
         args["query"], 5, _agent_seed(), caller.share_identity) if caller.cloud
         else search_local_docs(args["query"], limit=5))
@@ -10570,7 +10606,7 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
     if not _proposal_entities(payload, caller):  # counted, so that ids cannot be tried one after another
         proposals.append({"outcome": "refused", "message": "That sensor or switch cannot be used."})
         raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
-    label = f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat"
+    label = caller.origin or (f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat")
 
     def failed(outcome: str, message: str) -> Exception:
         proposals.append({"outcome": outcome, "message": message})
@@ -10588,7 +10624,8 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
     except agent_write_client.Refused as exc:
         raise failed("refused", str(exc)) from None
     except Exception:  # it may have arrived, so it is never sent again
-        raise failed("unconfirmed", PROPOSAL_UNCONFIRMED) from None
+        raise failed("unconfirmed", agent_tools.PROPOSAL_MAY_HAVE_SENT if caller.mode == "m2"
+                     else PROPOSAL_UNCONFIRMED) from None
     proposals.append(_proposal_row(result))
     return {"summary": PROPOSED, "data": {key: result.get(key) for key in ("id", "status", "expires_at")}}
 
@@ -11531,6 +11568,59 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._connection_slots.release()
 
 
+# Boat tools for an AI app on the owner's own computer.  agent_tools_socket holds the protocol and the
+# limits; this section says what Boat Chat knows.
+
+def _agent_outside_blocked() -> bool:
+    """The same gate as the HTTP API's, but closed when there is no way to tell."""
+    return vsauth is None or bool(vsauth.strict_signout_pending(REPO_ROOT))
+
+
+@contextlib.contextmanager
+def _agent_outside_scope(aliases: dict[str, str], proposals: list | None, deadline: float) -> Any:
+    """What one connected-app tool call runs inside.  It carries that client's aliases, no owner words,
+    so every value of a proposal is marked as not given, and ends its reads by the call's deadline."""
+    reads = _HTTP_GET_END.set(deadline)
+    posts = _HTTP_DEADLINE.set(deadline)
+    try:
+        # One equipment profile for the call.  The seed scope starts an empty alias map, so the client's goes in after.
+        with profile_runtime.scope(), _agent_seed_scope():
+            tokens = [(variable, variable.set(value)) for variable, value in (
+                (_AGENT_SEED_FOR, "app"), (_AGENT_ALIASES, aliases), (_AGENT_PROPOSALS, proposals), (_AGENT_OWNER_TEXTS, []))]
+            try:
+                yield
+            finally:
+                for variable, token in reversed(tokens):
+                    variable.reset(token)
+    finally:
+        _HTTP_DEADLINE.reset(posts)
+        _HTTP_GET_END.reset(reads)
+
+
+def _agent_outside_hooks() -> Any:
+    import agent_tools_socket
+
+    return agent_tools_socket.Hooks(
+        blocked=_agent_outside_blocked,
+        lookups=agent_tools_mode,
+        share_identity=share_identity_enabled,
+        can_write=lambda: _agent_write_health() is not None,
+        scope=_agent_outside_scope)
+
+
+def start_agent_tools_socket() -> Any:
+    """Off unless the root-managed configuration says otherwise: not a Settings-page key.  Never raises."""
+    if os.environ.get("BOAT_CHAT_AGENT_MCP") not in ("read", "propose"):
+        return None
+    try:
+        import agent_tools_socket
+
+        return agent_tools_socket.start(_agent_outside_hooks())
+    except Exception:
+        print("Boat tools socket not started. Boat Chat continues without it.", file=sys.stderr, flush=True)
+        return None
+
+
 register_agent_tools()
 
 def main() -> None:
@@ -11539,6 +11629,7 @@ def main() -> None:
     owner_store.startup()  # before any request can open the older database
     server = BoundedThreadingHTTPServer((host, port), BoatChatHandler)
     print(f"Boat Chat listening on http://{host}:{port}")
+    start_agent_tools_socket()
     server.serve_forever()
 
 

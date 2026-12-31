@@ -938,6 +938,22 @@ nano vesselstack.env
 | `BOAT_CHAT_AGENT_TOOLS` | Version 0.21.1. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | No longer used from 0.22.0. Still accepted, with no effect; the installer prints a notice when it is `on`. Allow each heater under [Allowed heaters](BOAT_CHAT.md#allowed-heaters). 0.21.1 used it to permit heater approvals |
+| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connect your own AI app](BOAT_CHAT.md#connect-your-own-ai-app) |
+
+Connected AI apps, command line (run with `sudo vesselstackctl`):
+
+| Command | What it does |
+|---|---|
+| `agent-mcp status [--json]` | Mode, Boat lookups, what apps get, service, address and each app's key. Takes no lifecycle lock and never prints a key |
+| `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
+| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone (Tailscale not connected or not answering, only partly removed, or the address saved under another Tailscale account) the port stays held and it exits 1; finish as it says (connect Tailscale first: `tailscale serve ... off` fails offline), then run it again. With Tailscale removed altogether, saved state included, it completes |
+| `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
+| `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Neither takes the lifecycle lock. Exit 0 done, 1 refused, 2 usage, 3 store damaged or not writable, 4 not root or account missing. See [a removal that did not finish](#connected-ai-apps-operator-details) |
+
+`logs mcp` shows the service's log.
+
+`agent-mcp enable` also takes `--with-lookups`, which raises Boat lookups to the level asked for and agrees to nothing
+for any AI service.
 
 Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.22.0. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 | `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |
@@ -2475,6 +2491,76 @@ or the `.ts.net:8780` entry from `/opt/vesselstack/config/control-panel.env`, se
 `/opt/vesselstack/config/vesselstack.env`, `sudo systemctl restart vesselstack-control-panel.service`, and
 (if you want the boat off the tailnet) `sudo tailscale down`.
 
+### Connected AI apps: operator details
+
+Unreleased. The owner steps are in [Connect your own AI app](BOAT_CHAT.md#connect-your-own-ai-app).
+
+- **Installed, not started.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only),
+  `vesselstack-agent-mcp.service` and `vesselstack-agent-mcp.socket`, the account `vesselstack-agent` with no other
+  group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of apps. Nothing new is
+  downloaded.
+- **Switch.** The installer and updates keep the mode, keys, address and host names, and never enable, stop or restart
+  the socket. From 0.22.1 or earlier it stays off. The installer removes the unit's socket settings from
+  `config/boat-chat.env`, which would otherwise override them. With the mode off, port 8791 is not used.
+- **Publishing.** `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`. If anything else uses
+  the port, `enable` refuses. Only the handler recorded in `/var/lib/vesselstack/agent-mcp-serve` is removed. The
+  intent is recorded first, so `disable` or `enable` can finish after a power cut. A failed or interrupted `enable`
+  puts the earlier state back and says what is left if it cannot.
+- **Port.** systemd holds `127.0.0.1:8791` and hands it to the adapter, which may create Unix sockets only. A crashed,
+  restarting or stopped adapter leaves the port held. Neither unit has a start or trigger limit; a failing adapter is
+  retried every 10 seconds. The socket starts before `tailscaled`.
+- **Turning off.** The port is given back only when nothing was recorded, when Tailscale is connected and says nothing
+  there reaches the adapter, or when Tailscale is gone altogether (no program, no `tailscaled` unit, no saved state).
+  A handler on any tailnet port that points at port 8791 on this computer counts, also one saved under another
+  Tailscale account. After `apt-get remove` the masked `tailscaled` unit does not count as Tailscale; a snap
+  installation (`/var/snap/tailscale`) does. A restore that starts and then fails leaves connected apps off and their
+  keys removed, also when it is rolled back from a rescue system; if the keys cannot be removed, it says so and does
+  not start.
+- **Uninstall folders.** Uninstall deletes `/var/lib/vesselstack-agent-mcp-clients` and
+  `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted folder and exits non-zero if something could not
+  be removed. `agent client` commands do not follow a symlinked folder either.
+- **Stops, backups and restore.** `stop`, `restart` and backups stop the adapter with Boat Chat and bring it back.
+  A request made meanwhile starts it again. A restore writes this computer's adapter account number into Boat Chat's
+  unit. After `remote disable`, the mode stays on without a tailnet address: `status`
+  shows local only and, if the port is not held, says to run `enable` again.
+- **Keys.** Stored as digests. `access strict` (also when the installer switches), any change or removal of the
+  Control Panel passphrase or boat code, a restore and uninstall remove them. Boat Chat's own passphrase removes
+  nothing.
+- **A removal that did not finish.** While `apps-to-be-removed` (left by a passphrase change) or `apps-blocked` (left
+  when the list could not be rewritten) exists in `/var/lib/vesselstack-agent-mcp-clients`, no key works and none can
+  be added. `status` lists no apps and `agent client list` shows them as `blocked`. The next changing command or a
+  Control Panel start tries to finish the removal, and `sudo vesselstackctl agent client revoke --all` does it at
+  once. A passphrase change never clears `apps-blocked`: only rewriting the list does. A sign-in mode switch tries
+  once more before it ends.
+- **Exit codes of a removal.** `agent client revoke --all` exits 0 when no key works, also when it could only block
+  them, and then says the list still has to be cleaned up; it exits 3 when the keys still work. `revoke NAME` exits 3
+  when the list cannot be written. It then says that the key still works or, while the keys are already blocked, that
+  no key works and the list still has to be cleaned up. `passphrase` exits 5 when the change was stored and the
+  removal did not finish. `access strict` exits 0 when the keys are blocked and non-zero when they could not be
+  removed.
+- **Control Panel.** Turning on or widening access and adding an app need sign-in, a same-origin `Origin` header, the
+  secure Control Panel or a browser on the boat computer, and the passphrase. Turning off and removing need an
+  `Origin` header and a connection that may approve changes. The panel does not log or store a new key.
+- **Lookups.** A connected app is always a hosted caller, also when Boat Chat's model is on the boat. The stricter of
+  the app setting and Boat lookups is checked on every request. Document search uses full text only. A sensor or switch
+  whose id would be redacted gets a stand-in id for that app, for one hour after it was last shown; a Boat Chat restart
+  forgets them. Refused proposals count toward the limit.
+- **Clock and protocol.** Key expiry never counts time backwards; after the clock was set wrong, remove all apps.
+  Protocol versions `2025-11-25` and `2025-06-18`. A request body is at most 64 KiB; it may be chunked, without
+  trailers.
+- **Capacity.** Connections that have not signed in are capped apart, and the oldest makes way for a new one. Lookups
+  wait a few seconds for a free place. Two run at once, so several asked together succeed only while each takes about
+  2 seconds or less. Apps use the change service one request at a time, and their slow sources do not pause Boat
+  Chat's own lookups. The setup wizard does not set connected apps.
+- **Verify.** In a checkout: `tests/run-python.sh -k test_agent_mcp`, `-k test_agent_tools_socket`,
+  `node tests/test_control_panel_ui.cjs`, and `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container
+  with no network. These use a stand-in systemd and Tailscale. `tests/test-agent-mcp-linux.sh` runs the services under
+  separate accounts with a stand-in Home Assistant and Signal K. `tests/test-agent-mcp-systemd.sh` checks the units on
+  a real systemd in a throwaway machine; CI is set up to run it, and **it has not run yet**.
+- **A second hard link.** The Control Panel and Boat Chat read a saved-settings override that has a second hard link,
+  but `agent-mcp status` reports Boat lookups as off and `enable --with-lookups` changes nothing. Remove the extra
+  link. A failed `enable --with-lookups` puts the saved settings back, or says that it could not.
+
 ## Network security
 
 InfluxDB, Prometheus and MQTT bind to `127.0.0.1` by default; Grafana and Homepage are LAN-reachable.
@@ -3831,6 +3917,13 @@ watchdog stays armed until the next reboot and the journal cap until journald re
 stopped (for example because Docker was removed), uninstall warns and continues. It keeps Docker images and any
 `*.pre-restore-*` or `*.failed-restore-*` folders, and lists them.
 
+With [connected apps](BOAT_CHAT.md#connect-your-own-ai-app), uninstall removes their tailnet
+address before anything else. If that cannot be confirmed, it deletes their access keys, turns them off, keeps port
+8791 held and stops with an error, removing nothing else. With Tailscale connected (`sudo tailscale up`), run
+`sudo tailscale serve --https=8791 off`, or remove
+Tailscale completely (`sudo apt-get purge tailscale`) including its saved state (`/var/lib/tailscale`), then run the
+uninstall again.
+
 After verifying an off-boat backup, default-path installations can also remove
 all configuration and data with the explicit destructive confirmation. Purge
 confirmation and default-path safety checks run before any service is stopped
@@ -4117,7 +4210,7 @@ The service tests (`tests/test-displays-mosquitto.sh`, `test-displays-bridge.sh`
 
 `scripts/get-vesselstack.sh` reads `vesselstackctl passphrase status` into a variable before searching it. It used to pipe the status into `grep -q` under `set -o pipefail`; when `grep` stopped at the first match the controller's next line could die of SIGPIPE, so a passphrase set seconds earlier sometimes showed as not set in the install summary (`tests/test-get-vesselstack.sh` failed intermittently on `Boat Chat: enter the crew passphrase you chose`). The suite now also checks `signin_is_set` against a controller that keeps writing after the "set" line, which fails every time on the old pipeline. Only the summary text and the passphrase offer changed; to roll back, revert `scripts/get-vesselstack.sh`. The rule now applies everywhere: no product shell script (`install.sh`, `build-package.sh`, `scripts/`) pipes into `grep -q`, `grep --quiet` or `grep --silent`; use the same flags without `q` plus `>/dev/null` so `grep` reads all of its input (a file argument or a here-string is fine). `tests/test-distribution.sh` enforces this with a static check, and `tests/test-offline-install.sh` checks that `prepare-offline-bundle.sh --verify` refuses a manifest larger than 128 KiB that lists `../escape` first.
 
-CI runs the Python regressions with a 30 minute limit (`timeout-minutes: 30`) inside a 75 minute limit for the whole `test` job (`timeout-minutes: 75`), so a hanging test fails the job with a log instead of blocking it. The job limit was raised from 50 minutes because slow runners were repeatedly cancelled while the tests were still passing: passing runs took 39 to 47 minutes, of which the Python step took 21 to 24. No test was skipped or changed. To roll back, restore `timeout-minutes: 50` for the `test` job in `.github/workflows/ci.yml`. The other jobs keep their 20 minute limits.
+CI runs the Python regressions with a 35 minute limit (`timeout-minutes: 35`) inside a 75 minute limit for the whole `test` job (`timeout-minutes: 75`), so a hanging test fails the job with a log instead of blocking it. The job limit was raised from 50 minutes because slow runners were repeatedly cancelled while the tests were still passing: passing runs took 39 to 47 minutes, of which the Python step took 21 to 24. No test was skipped or changed. To roll back, restore `timeout-minutes: 50` for the `test` job in `.github/workflows/ci.yml`. The `service-integration` job has 30 minutes since it also runs the connected-apps tests, which include a disposable-container run of several minutes. The other jobs keep their 20 minute limits. The step limit was raised from 30 minutes for the connected-apps tests: passing runs of the step on `main` had already taken 25 to 27 minutes, and those tests add about a minute and a half on a development Mac.
 
 CI jobs have timeouts, the checkout is pinned to a commit, and a step compares the working tree before and after the
 tests so stray files fail the job. `scripts/check-public-tree.py` also flags MMSI-like numbers, coordinates and

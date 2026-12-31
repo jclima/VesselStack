@@ -204,6 +204,17 @@ class AgentToolsTests(unittest.TestCase):
             self.assertIn(shared, at.instructions("m3", base="B", suffix="S"))
         self.assertEqual(at.RULES_PATH.read_text().strip(), at.DEFAULT_TOOL_RULES.strip())
 
+    def test_connected_app_modes_and_origin(self):
+        read = at.instructions("m2", base="base", suffix="")
+        self.assertNotIn("## Proposals", read)
+        self.assertIn("read only", read)
+        propose = at.instructions("m2_propose", base="base", suffix="")
+        self.assertIn("## Proposals", propose)
+        self.assertIn(at.MODE_LINES["m2_propose"], propose)
+        with self.assertRaises(KeyError):
+            at.instructions("m4", base="base", suffix="")
+        self.assertEqual("", at.Caller("m2", True, False).origin)
+
 
 if __name__ == "__main__":
     unittest.main()

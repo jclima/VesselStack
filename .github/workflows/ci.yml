@@ -108,7 +108,7 @@ jobs:
           "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r tests/requirements.txt
           echo "$RUNNER_TEMP/pytest-venv/bin" >> "$GITHUB_PATH"
       - name: Run all Python regressions
-        timeout-minutes: 30
+        timeout-minutes: 35
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -136,13 +136,26 @@ jobs:
 
   service-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Start and verify observability services
         run: tests/test-service-integration.sh
       - name: Verify agent write peer credentials on Linux
         run: sudo bash tests/test-agent-write-linux.sh
+      - name: Verify connected-app peer credentials on Linux
+        run: sudo bash tests/test-agent-mcp-linux.sh
+      - name: Verify the connected-apps socket and service under real systemd
+        run: sudo env VESSELSTACK_SYSTEMD_AGENT_MCP_TEST=true tests/test-agent-mcp-systemd.sh
+      - name: Verify the connected-apps controller in a disposable container
+        run: |
+          set -o pipefail
+          docker build -q -t vs-mcp-ctl - <<'EOT'
+          FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 curl iproute2 jq openssl && apt-get clean
+          EOT
+          docker run --rm --network none -v "$PWD:/src:ro" vs-mcp-ctl bash /src/tests/test-agent-mcp-ctl.sh | tee "$RUNNER_TEMP/mcp-ctl.log"
+          grep -q 'agent-mcp controller tests passed' "$RUNNER_TEMP/mcp-ctl.log"
       - name: Verify Mosquitto ACL and display accounts
         run: sudo tests/test-displays-mosquitto.sh
       - name: Verify the Mosquitto upgrade path (old container, reboot, recreate)

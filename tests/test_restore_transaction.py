@@ -150,6 +150,8 @@ class RestoreTransactionTests(unittest.TestCase):
 set -eu
 # The write service helpers have their own tests.
 agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }
+mcp_restore_prepare() { :; }; mcp_restore_revoke() { :; }; mcp_release() { :; }; mcp_rollback_off() { :; }
+MCP_SOCKET=vesselstack-agent-mcp.socket; mcp_recorded() { return 1; }
 SYSTEM_ROOT=$1
 SYSTEMD_DIR="$SYSTEM_ROOT/etc/systemd/system"
 SBIN_DIR="$SYSTEM_ROOT/usr/local/sbin"
@@ -1817,8 +1819,8 @@ check_restore_leftovers
 
     def test_the_known_units_the_writers_are_built_from_are_the_expected_ones(self):
         known = re.findall(r"vesselstack-[a-z-]+\.(?:service|timer)", helper_source().split("restore_known_units() {", 1)[1].split("}", 1)[0])
-        self.assertEqual(len(known), 19, known)
-        self.assertEqual(len(set(known)), 19)
+        self.assertEqual(len(known), 20, known)
+        self.assertEqual(len(set(known)), 20)
         self.assertIn("vesselstack-firewall-early.service", known)
         # named explicitly: the resume unit is a writer (it starts the stack, so it is stopped while a restore runs)
         for unit in ("vesselstack-homepage-refresh.service", "vesselstack-resume.service"):
@@ -1859,7 +1861,7 @@ restore_load_writer_units && echo "real:${#restore_writer_list[@]}"
 if restore_load_writer_units; then echo accepted; else echo "refused:${#restore_writer_list[@]}"; fi
 """
         real = self.run_harness(transaction_source() + script.replace("@BREAK@", ""), Path(tempfile.gettempdir()))
-        self.assertEqual(real.stdout.splitlines()[0], "real:16", real.stdout + real.stderr)
+        self.assertEqual(real.stdout.splitlines()[0], "real:17", real.stdout + real.stderr)
         for name, override in self.BROKEN_UNIT_LISTS.items():
             result = self.run_harness(transaction_source() + script.replace("@BREAK@", override), Path(tempfile.gettempdir()))
             self.assertEqual(result.stdout.splitlines()[-1], "refused:0", f"{name}: {result.stdout}{result.stderr}")
@@ -1874,7 +1876,8 @@ systemctl() {
 if restore_load_writer_units; then printf 'accepted:%s\n' "${restore_writer_list[*]}"; else echo refused; fi
 '''
         expected = [
-            "vesselstack-agent-write.service", "vesselstack-homepage-refresh.service", "vesselstack-resume.service",
+            "vesselstack-agent-write.service", "vesselstack-agent-mcp.service", "vesselstack-homepage-refresh.service",
+            "vesselstack-resume.service",
             "vesselstack-chat.service", "vesselstack-chat-telegram.service",
             "vesselstack-telemetry-indexer.service", "vesselstack-telemetry-indexer.timer",
             "vesselstack-telemetry-sample.service", "vesselstack-telemetry-sample.timer",

@@ -417,6 +417,81 @@
             <ul id="ac-history"></ul>
           </div>
         </section>
+        <section class="card am-section" aria-labelledby="am-title">
+          <h2 id="am-title" tabindex="-1">Your own AI app</h2>
+          <p>Ask about your boat from Claude Code or Codex on your own computer. Off by default.</p>
+          <p class="small muted">Claude Code and Codex are supported. Claude Desktop, ChatGPT and websites are not.</p>
+          <h3>What leaves the boat, and to whom</h3>
+          <p>What the app looks up goes to the app, and from there to the AI company it uses, under your account with that company: Anthropic for Claude Code, OpenAI for Codex. That company's terms apply, and nothing sent can be taken back.</p>
+          <ul>
+            <li>instrument readings and their history, Home Assistant names, values and history, and maintenance tasks</li>
+            <li>your boat's make, model, size and equipment list, system status and passages from your documents</li>
+            <li>how many vessels AIS reports and how near they are, and local times</li>
+          </ul>
+          <p>Your boat's name, MMSI and call sign can go too if you turned on identity sharing.</p>
+          <p>Boat Chat first removes the positions and coordinates it recognises, as it does for its own AI service. No filter catches everything. What you type into the app goes straight to its company and is not filtered.</p>
+          <p class="ac-problem">Keep the app's permission prompts on. Names, messages and document text from your boat can try to steer the app, and the app may be able to run commands on your computer.</p>
+          <p>A proposal changes nothing until you approve it under Changes above, <span data-strict>on the boat's secure Control Panel or the boat computer</span><span data-easy hidden>from the boat network or the boat computer</span>. It expires after 15 minutes, so one made while you are away usually expires first.</p>
+          <h3>Access</h3>
+          <p id="am-state" role="status">Checking.</p>
+          <p id="am-address" class="small" hidden></p>
+          <p id="am-problem" class="ac-problem" hidden></p>
+          <p id="am-lookups" class="app-alert" hidden></p>
+          <p id="am-locked" class="app-alert" hidden></p>
+          <div id="am-controls">
+            <label id="am-with-lookups-row" hidden><input id="am-with-lookups" type="checkbox"> Also turn on Boat lookups (needed for connected apps)</label>
+            <div class="field" id="am-switch-pass-row" hidden>
+              <label id="am-switch-pass-label" for="am-switch-pass">Control Panel passphrase, to turn on or change access</label>
+              <input id="am-switch-pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+            </div>
+            <div class="row am-modes" role="group" aria-label="What connected apps may do">
+              <button type="button" id="am-off" aria-pressed="false">Turn off</button>
+              <button type="button" id="am-read" aria-pressed="false" hidden>Read only</button>
+              <button type="button" id="am-propose" aria-pressed="false" hidden>Let apps propose changes</button>
+            </div>
+          </div>
+          <p id="am-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <h3>Connected apps</h3>
+          <p id="am-empty" class="small muted" hidden>No app is connected.</p>
+          <ul id="am-list" class="device-list"></ul>
+          <div class="row"><button type="button" id="am-remove-all" class="danger">Remove all apps</button></div>
+          <div id="am-remove-confirm" hidden>
+            <p class="warn-text">Every app stops working at once.</p>
+            <div class="row"><button type="button" id="am-remove-yes" class="danger">Yes, remove all</button><button type="button" id="am-remove-no">Keep them</button></div>
+          </div>
+          <p id="am-warning" class="ac-alarm" role="alert" hidden></p>
+          <form id="am-form" class="ac-card" novalidate aria-labelledby="am-form-title" hidden>
+            <h3 id="am-form-title">Add an app</h3>
+            <div class="field"><label for="am-name">Name, such as laptop</label><input id="am-name" type="text" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+            <div class="field"><label for="am-days">Its key lasts</label><select id="am-days"><option value="90" selected>90 days</option><option value="30">30 days</option><option value="365">365 days</option></select></div>
+            <div class="field"><label id="am-pass-label" for="am-pass">Control Panel passphrase</label><input id="am-pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+            <button type="submit" class="primary" id="am-add">Add app</button>
+          </form>
+          <div id="am-new" class="ac-card" hidden>
+            <h3 id="am-new-title" tabindex="-1"></h3>
+            <p class="warn-text">This key is shown only now. Anyone who has it can read your boat's data while access is on. Keep it in your password manager.</p>
+            <code id="am-key"></code>
+            <div class="row"><button type="button" id="am-copy-key">Copy the key</button></div>
+            <p id="am-no-address" class="ac-problem" hidden>The address of this boat is not known, so no command is shown. Check the state above, then remove this app and add it again.</p>
+            <div id="am-steps">
+              <p id="am-local" class="small" hidden>This address works only on the boat computer itself.</p>
+              <p>1. In a macOS or Linux terminal, run this line. Paste the key and press Enter. Nothing shows as you paste, and the key stays out of your shell history.</p>
+              <code id="am-read-key">read -rs VESSELSTACK_MCP_TOKEN &amp;&amp; export VESSELSTACK_MCP_TOKEN</code>
+              <div class="row"><button type="button" id="am-copy-read">Copy this line</button></div>
+              <p>2. In the same terminal, run the line for your app.</p>
+              <p><strong>Claude Code</strong></p>
+              <code id="am-claude"></code>
+              <div class="row"><button type="button" id="am-copy-claude">Copy the Claude Code command</button></div>
+              <p><strong>Codex</strong></p>
+              <code id="am-codex"></code>
+              <div class="row"><button type="button" id="am-copy-codex">Copy the Codex command</button></div>
+              <p>3. Start the app from that terminal and ask "What is the boat's system status?".</p>
+              <p class="small">The app reads the key from <span class="mono">VESSELSTACK_MCP_TOKEN</span> each time it starts. In a new terminal, run the line in step 1 again.</p>
+            </div>
+            <p id="am-copied" class="small" role="status" aria-live="polite"></p>
+            <div class="row"><button type="button" id="am-done">Hide the key</button></div>
+          </div>
+        </section>
       </section>
 
       <section id="settings" class="tab-panel" hidden>
@@ -457,6 +532,7 @@
             <div id="signin-current-row" hidden><label id="current-passphrase-label" for="current-passphrase">Current passphrase</label><input id="current-passphrase" type="password" autocomplete="current-password"></div>
             <label id="new-passphrase-label" for="new-passphrase">New passphrase (at least 12 characters)</label><input id="new-passphrase" type="password" autocomplete="new-password">
             <label id="confirm-passphrase-label" for="confirm-passphrase">Repeat the new passphrase</label><input id="confirm-passphrase" type="password" autocomplete="new-password">
+            <p class="small">Setting or changing it also removes every app connected under Connect your AI, Your own AI app.</p>
             <p id="signin-error" class="field-err" role="alert"></p>
             <button type="submit" class="primary" id="passphrase-save">Set passphrase</button>
           </form>

@@ -157,7 +157,7 @@ def validate(values):
             if not isinstance(value,str) or (value and not auth_module().valid_hash(value)): raise ValueError(f"Invalid value for {key}: it must be a hash made by this wizard")
             result[key]=value; continue
         if not isinstance(value,str) or "\n" in value or "\r" in value or not ALLOWED.fullmatch(value): raise ValueError(f"Invalid value for {key}")
-        if key in ("AGENT_WRITE_ENABLE", "AGENT_WRITE_LIMITED_LOADS") and value != DEFAULTS[key]:
+        if key in ("AGENT_WRITE_ENABLE", "AGENT_WRITE_LIMITED_LOADS", "AGENT_MCP_MODE") and value != DEFAULTS[key]:
             raise ValueError(f"{key} is not set in this wizard")
         if key == "BOAT_UNITS": value = normalize_units(value)
         result[key]=registry_validate_value(key,value)
@@ -542,6 +542,7 @@ SECTIONS=[
   F("NODERED_CREDENTIAL_SECRET","Node-RED credential secret","Generated during installation; encrypts credentials saved in flows.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
   F("VESSELSTACK_ACCESS_MODE","Sign-in mode","Set by the installer (easy on a new boat) and changed with sudo vesselstackctl access easy or strict.","choice",choices=[("","decided by the installer"),("easy","easy"),("strict","strict")],advanced=True,when=lambda s:False),
   F("AGENT_WRITE_ENABLE","Approved Home Assistant changes","Set with sudo vesselstackctl agent-write enable or disable, not here: they run safety checks. Off by default.","bool",advanced=True,when=lambda s:False),
+  F("AGENT_MCP_MODE","Connected AI apps","Set with sudo vesselstackctl agent-mcp enable or disable, not here: they run safety checks. Off by default.","choice",choices=[("off","off (default)"),("read","on, read only"),("propose","propose changes for the owner to approve")],advanced=True,when=lambda s:False),
   F("AGENT_WRITE_LIMITED_LOADS","Heater approvals (no longer used)","No longer used. Heaters are allowed one at a time in the Control Panel, under Connect your AI, Changes, Allowed heaters.","choice",choices=[("off","off (default)"),("on","on")],advanced=True,when=lambda s:False),
   F("DISPLAYS_ENABLE","Run the instrument displays bridge?","Publishes the instruments configured in displays.json to MQTT for ESP32 displays (preview). Say no if you have no display. The displays themselves are managed with vesselstackctl display.","bool",advanced=True),
   F("DISPLAYS_BRIDGE_MQTT_USERNAME","Displays bridge MQTT user name","MQTT account the displays bridge uses; it must differ from the Home Assistant MQTT user name. Its password is generated during installation.",advanced=True,required=True,check=NAME,when=lambda s:s.values["DISPLAYS_ENABLE"]=="true"),

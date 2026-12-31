@@ -624,7 +624,20 @@ check_restored_links() {
         echo "$1: the hard link was not restored as a hard link" >&2; exit 1
     fi
 }
+# Connected AI apps at backup time: the mode is on and there is a key store. The archive holds neither the store
+# nor the adapter's state, and a restore of it leaves connected apps off.
+MCP_STORE=$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp-clients
+MCP_STATE=$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp
+install -d "$MCP_STORE" "$MCP_STATE"
+printf 'fictional key store\n' > "$MCP_STORE/clients.json"
+printf 'fictional audit line\n' > "$MCP_STATE/audit.jsonl"
+printf 'AGENT_MCP_MODE=read\n' >> "$APP_ROOT/config/vesselstack.env"
 archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+if tar -tzf "$archive" | grep -E 'vesselstack-agent-mcp(-clients)?/' >/dev/null; then
+    echo 'The backup holds connected-app key state' >&2
+    exit 1
+fi
+sed -i '/^AGENT_MCP_MODE=/d' "$APP_ROOT/config/vesselstack.env"
 link_listing=$(tar -tvzf "$archive")
 grep -q '/signalk/node_modules/\.bin/js-yaml -> \.\./js-yaml/bin/js-yaml\.js$' <<<"$link_listing" || {
     echo 'The backup did not keep the relative symbolic link target' >&2
@@ -2606,8 +2619,20 @@ if grep -Eq '^systemctl (stop|start|disable)|^docker compose .* (stop|down|up)' 
 fi
 [ -z "$left" ] || { echo "the probe left: $left" >&2; exit 1; }
 
+# The live boat has a key: the restore revokes it (through this stand-in for the helper) before it stops anything.
+install -d "$APP_ROOT/agent-mcp"
+printf 'import sys\nopen("%s", "a").write("mcp_admin %%s\\n" %% " ".join(sys.argv[1:]))\n' "$FAKE_BIN/calls.log" \
+    > "$APP_ROOT/agent-mcp/mcp_admin.py"
 restore_output=$(run_ctl restore "$archive" --yes)
 grep -q 'Restore completed' <<<"$restore_output"
+revoked_at=$(grep -n -m1 '^mcp_admin revoke-all' "$FAKE_BIN/calls.log" | cut -d: -f1)
+stopped_at=$(grep -n -m1 -E '^systemctl stop|^docker compose .* (stop|down)' "$FAKE_BIN/calls.log" | cut -d: -f1)
+[ -n "$revoked_at" ] && [ "$revoked_at" -lt "$stopped_at" ] || {
+    echo "Restore did not revoke connected apps before the first stop ($revoked_at, $stopped_at)" >&2; exit 1; }
+grep -qx 'AGENT_MCP_MODE=off' "$APP_ROOT/config/vesselstack.env" || {
+    echo 'Restore left connected apps on' >&2; exit 1; }
+sed -i '/^AGENT_MCP_MODE=/d' "$APP_ROOT/config/vesselstack.env"
+rm -rf "${MCP_STORE:?}" "${MCP_STATE:?}"
 grep -qx 'Turned off because the restored version does not have them:' <<<"$restore_output" || {
     echo 'Restore did not report the units it turned off' >&2
     exit 1

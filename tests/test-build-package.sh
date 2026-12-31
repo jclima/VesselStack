@@ -49,10 +49,12 @@ done
 grep -q "^vesselstack-$VERSION/install.sh$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/app.py$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/boat_facts.example.json$" "$TEST_ROOT/listing"
-for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py common/equipment.py common/setting_choices.py control-panel/boat_status.py control-panel/equipment.py control-panel/discovery.py control-panel/owner_setup.py control-panel/static/owner-setup.js control-panel/first_run.py control-panel/static/first-run.js ha-setup/hainflux.py ha-setup/custom_components/vesselstack_boat_chat/__init__.py ha-setup/custom_components/vesselstack_boat_chat/manifest.json ha-setup/custom_components/vesselstack_boat_chat/panel.js \
+for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py common/equipment.py common/setting_choices.py control-panel/boat_status.py control-panel/equipment.py control-panel/discovery.py control-panel/owner_setup.py control-panel/static/owner-setup.js control-panel/first_run.py control-panel/static/first-run.js control-panel/agent_mcp.py ha-setup/hainflux.py ha-setup/custom_components/vesselstack_boat_chat/__init__.py ha-setup/custom_components/vesselstack_boat_chat/manifest.json ha-setup/custom_components/vesselstack_boat_chat/panel.js \
     boat-chat/agent_tools.py boat-chat/agent_loop.py boat-chat/agent_write_client.py boat-chat/agent_destination.py boat-chat/maintenance.py boat-chat/model_catalog.json boat-chat/knowledge/agent_tools.md \
     control-panel/agent_changes.py systemd/vesselstack-agent-write.service.in agent-write/server.py agent-write/aw_admin.py agent-write/aw_canonical.py agent-write/aw_card.py \
     agent-write/aw_guard.py agent-write/aw_ha.py agent-write/aw_heaters.py agent-write/aw_server.py agent-write/aw_service.py agent-write/aw_store.py agent-write/aw_template.py \
+    boat-chat/agent_tools_socket.py systemd/vesselstack-agent-mcp.service.in systemd/vesselstack-agent-mcp.socket.in agent-mcp/server.py agent-mcp/mcp_admin.py agent-mcp/mcp_clients.py \
+    agent-mcp/mcp_http.py agent-mcp/mcp_protocol.py agent-mcp/mcp_tools_client.py \
     common/container_inventory.py \
     boat-chat/profile_runtime.py scripts/reconcile-lifecycle.sh brand/icon.svg; do
     grep -q "^vesselstack-$VERSION/$required$" "$TEST_ROOT/listing" || {

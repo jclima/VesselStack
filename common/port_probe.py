@@ -23,7 +23,7 @@ ALIASES = {
     "prometheus": {"prometheus"},
     "uptime-kuma": {"uptime-kuma"},
 }
-UNITS = {"boat-chat": "chat", "control-panel": "control-panel",
+UNITS = {"boat-chat": "chat", "control-panel": "control-panel", "agent-mcp": "agent-mcp",
          "gateway": "gateway", "signalk": "signalk"}
 
 
@@ -102,6 +102,17 @@ def _available(host, port):
         return False
 
 
+def _our_socket(port):
+    """systemd holds the connected-apps port for our own .socket unit: `ss` then names systemd, which is ours only
+    while that unit is active and listens exactly there."""
+    try:
+        shown = _lines(["systemctl", "show", "vesselstack-agent-mcp.socket", "--property=ActiveState",
+                        "--property=Listen"])
+    except ValueError:
+        return False
+    return "ActiveState=active" in shown and f"Listen=127.0.0.1:{port} (Stream)" in shown
+
+
 def _identity(row, service, root):
     # A name alone never exempts an installation from the duplicate check.
     if (row["project"] == "vesselstack" and row["service"] == service
@@ -147,7 +158,11 @@ def _owners(endpoint, root, containers, listeners):
             if port in ports and _overlap(host, address):
                 published.add(address)
                 yield identities[row["id"]]
+    held = service == "agent-mcp" and any(number == port for _, number, _, _, _ in listeners) and _our_socket(port)
     for address, number, name, group, cwd in listeners:
+        if held and address == "127.0.0.1" and number == port:
+            yield "own"
+            continue
         owner = next((kind for cid, kind in identities.items() if cid in group), None)
         if service in UNITS and group.endswith(f"/vesselstack-{UNITS[service]}.service"):
             # The gateway is a system-wide singleton. The other units have
