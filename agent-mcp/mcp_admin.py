@@ -45,6 +45,9 @@ DAMAGED = ("damaged", "The list of connected apps cannot be used. Remove all con
 UNWRITABLE = ("unwritable", "The list of connected apps could not be written. Nothing was changed.", 3)
 NOT_REMOVED = ("not_removed", "The list of connected apps could not be written, so that app's key still works. "
                "Remove all connected apps: mcp_admin.py revoke-all", 3)
+NOT_REMOVED_BLOCKED = ("not_removed_blocked", "The list of connected apps could not be written, so it still has to be "
+                       "cleaned up. No key works now. Free some disk space, then remove all connected apps: "
+                       "mcp_admin.py revoke-all", 3)
 NOT_REMOVED_ALL = ("not_removed_all", "The connected apps could not be removed, so their keys still work. Turn "
                    "connected apps off, free some disk space, then remove all connected apps again.", 3)
 # What revoke-all says when the list could not be rewritten.
@@ -191,7 +194,8 @@ class Admin:
         except Stop as stop:
             if stop.code != UNWRITABLE[0]:
                 raise
-            raise Stop(*NOT_REMOVED) from None
+            blocked = store.removal_pending(os.path.dirname(self.path))
+            raise Stop(*(NOT_REMOVED_BLOCKED if blocked else NOT_REMOVED)) from None
         return self._public(found[-1], now, {})
 
     def revoke_all(self) -> int:
@@ -250,14 +254,29 @@ class Admin:
             os.close(folder)
 
     def _removed_all(self) -> None:
-        """After the new list is on disk.  The block goes last."""
-        for marker in (store.REMOVE_MARKER, store.BLOCK_MARKER):
+        """After the new list is on disk.  The marker of a passphrase change goes only when no change is running:
+        a running one holds CHANGE_LOCK and clears its own marker.  It is never waited for.  The block goes
+        last."""
+        folder = os.path.dirname(self.path)
+        handle = None
+        try:
             try:
-                os.unlink(os.path.join(os.path.dirname(self.path), marker))
-            except FileNotFoundError:
-                pass
+                handle = os.open(os.path.join(folder, store.CHANGE_LOCK),
+                                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                markers = (store.REMOVE_MARKER, store.BLOCK_MARKER)
             except OSError:
-                return
+                markers = (store.BLOCK_MARKER,)
+            for marker in markers:
+                try:
+                    os.unlink(os.path.join(folder, marker))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return
+        finally:
+            if handle is not None:
+                os.close(handle)
 
     def prune(self) -> int:
         with self._locked():

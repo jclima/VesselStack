@@ -305,6 +305,78 @@ class SecondMarker(unittest.TestCase):
             self.assertTrue((Path(temp) / "apps-blocked").exists())
 
 
+class RevokeAllDuringAChange(unittest.TestCase):
+    """`revoke-all` while a passphrase change runs leaves the change's marker to the change, so that no app is
+    added under the passphrase that is being replaced."""
+
+    CHANGE = """import os, signal, sys
+root, apps, crash = sys.argv[1:]
+sys.path[:0] = [root + "/agent-mcp", root + "/common"]
+import mcp_admin, vesselstack_auth as auth
+admin = mcp_admin.Admin(apps, apps, uid=-1)
+record = ["old"]
+auth.apps_directory = lambda: apps
+auth.panel_record = lambda _: record[0]
+auth._remove_apps = lambda _: admin.revoke_all() >= 0
+with auth.panel_passphrase_change(None):
+    admin.revoke_all()
+    try:
+        admin.add("phone")
+    except mcp_admin.Stop as stop:
+        print(stop.code, flush=True)
+    record[0] = "new"
+    if crash == "yes":
+        os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
+        import mcp_admin
+        import mcp_clients
+        self.mcp_admin, self.mcp_clients = mcp_admin, mcp_clients
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.apps = Path(temp.name).resolve()
+        self.admin = mcp_admin.Admin(str(self.apps), str(self.apps), uid=-1)
+        _, self.token = self.admin.add("laptop")
+        self.reader = mcp_clients.Reader(self.admin.path, {os.geteuid()})
+        self.marker = self.apps / mcp_clients.REMOVE_MARKER
+
+    def change(self, crash):
+        return subprocess.run([sys.executable, "-I", "-B", "-c", self.CHANGE, str(ROOT), str(self.apps), crash],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_change_that_dies_after_the_write_keeps_its_marker(self):
+        done = self.change("yes")
+        self.assertEqual((done.returncode, done.stdout), (-signal.SIGKILL, "pending\n"), done.stderr)
+        self.assertIsNone(self.reader.verify(self.token))
+        self.assertTrue(self.marker.exists())
+        self.admin.revoke_all()  # nobody holds the lock any more
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.reader.verify(self.admin.add("phone")[1]))
+
+    def test_a_change_that_ends_clears_its_own_marker(self):
+        done = self.change("no")
+        self.assertEqual((done.returncode, done.stdout), (0, "pending\n"), done.stderr)
+        self.assertIsNone(self.reader.verify(self.token))
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.reader.verify(self.admin.add("phone")[1]))
+
+    def test_a_leftover_marker_is_cleared_with_and_without_a_lock_file(self):
+        lock = self.apps / self.mcp_clients.CHANGE_LOCK
+        self.assertEqual(self.mcp_clients.CHANGE_LOCK, load("vs_auth_lock_name", ROOT / "common/vesselstack_auth.py")
+                         .APPS_LOCK)
+        for present in (False, True):
+            with self.subTest(lock_file=present):
+                lock.unlink(missing_ok=True)
+                if present:
+                    lock.write_text("")
+                self.marker.write_text("")
+                self.admin.revoke_all()
+                self.assertFalse(self.marker.exists())
+
+
 class InstallerStep(unittest.TestCase):
     """scripts/lib/access-mode.sh vs_sign_out_all, with stand-ins for the two helpers."""
 

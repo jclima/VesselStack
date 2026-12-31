@@ -41,6 +41,7 @@ MAX_ABANDONED = 4  # lookups past their deadline that may still be running befor
 CALLS_PER_MINUTE = 60
 PROPOSAL_LIMITS = ((15 * 60, 3), (60 * 60, 6))  # (seconds, proposals), for all clients together
 HEALTH_SECONDS = 5.0
+HEALTH_CHECK_SECONDS = 10.0  # the longest one health check takes: agent_write_client.READ_TIMEOUT
 MAX_ALIASES = 500
 ALIAS_SECONDS = 60 * 60
 MAX_ALIAS_CLIENTS = 16
@@ -285,13 +286,14 @@ class Service:
 
     def _writable(self, mode: str) -> bool:
         """Whether a proposal could be made, asked rarely: the write service admits few connections.  One caller
-        asks at a time.  The others do not wait: they get the last answer, or "no" while there is none."""
+        asks at a time.  The others do not wait: they get the last answer, or "no" while there is none or it is too
+        old to use."""
         if mode != "propose":  # asked before the write service is, so a read-only call never reaches it
             return False
         with self._health_lock:
             stale = self._checked is None or self._clock() - self._checked[0] >= HEALTH_SECONDS
             if self._checking or not stale:
-                return self._checked is not None and self._checked[1]
+                return self._last_answer()
             self._checking = True
         try:
             if self._writing.acquire(timeout=SLOT_WAIT):
@@ -306,7 +308,13 @@ class Service:
         finally:
             with self._health_lock:
                 self._checking = False
-        return self._checked is not None and self._checked[1]
+        return self._last_answer()
+
+    def _last_answer(self) -> bool:
+        """"No" without an answer, and once it is older than its lifetime plus the time one check takes."""
+        checked = self._checked
+        return (checked is not None and checked[1]
+                and self._clock() - checked[0] <= HEALTH_SECONDS + HEALTH_CHECK_SECONDS)
 
     def _health(self, args: dict, mode: str) -> dict:
         propose = self._writable(mode)

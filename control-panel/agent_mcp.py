@@ -18,7 +18,7 @@ from pathlib import Path
 
 LOG = logging.getLogger(__name__)
 ADMIN = Path(__file__).resolve().parents[1] / "agent-mcp" / "mcp_admin.py"
-STATUS_TIMEOUT = 10
+STATUS_TIMEOUT = 15
 CLIENT_TIMEOUT = 30    # add and remove
 SWITCH_TIMEOUT = 600   # killing a half-done publish would be worse than waiting
 MAX_OUTPUT = 131072
@@ -65,6 +65,8 @@ REFUSED = {
     "usage": (503, OLD),
     "not_removed": (503, "The list of connected apps could not be written, so that app's key still works. Choose "
                          "Remove all apps."),
+    "not_removed_blocked": (503, "No app key works now, but the list of connected apps could not be written. Free "
+                                 "some space on the boat computer, then choose Remove all apps."),
     "not_removed_all": (503, "The apps could not be removed, so their keys still work. Choose Turn off, free some "
                              "space on the boat computer, then choose Remove all apps again."),
 }

@@ -34,6 +34,7 @@ HOSTS_NAME = "hosts"
 CLOCK_NAME = "clock.json"
 LAST_USED_NAME = "last-used.json"
 REMOVE_MARKER = "apps-to-be-removed"   # as common/vesselstack_auth.py APPS_MARKER
+CHANGE_LOCK = "change.lock"           # as common/vesselstack_auth.py APPS_LOCK: held while a change runs
 # Made by a removal that could not rewrite the list.  Only a removal that does rewrite it takes it away; a
 # passphrase change never does.  As common/vesselstack_auth.py APPS_BLOCKED.
 BLOCK_MARKER = "apps-blocked"

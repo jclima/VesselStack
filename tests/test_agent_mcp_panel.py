@@ -287,7 +287,8 @@ class KeyTests(McpCase):
 
 
     def test_what_the_helper_could_not_do_is_said(self):
-        for code, words in (("not_removed", "still works"), ("not_removed_all", "still work")):
+        for code, words in (("not_removed", "still works"), ("not_removed_blocked", "No app key works now"),
+                            ("not_removed_all", "still work")):
             self.set_ctl(revoke={"ok": False, "code": code, "message": STDERR}, exit={"revoke": 3})
             status, body = self.send("revoke", {"all": True})
             self.assertEqual((status, body["reason"]), (503, "refused"), body)

@@ -213,6 +213,22 @@ class StoreTests(Case):
             self.assertIn(words, answer["message"])
         self.assertTrue(self.reader().verify(token))
 
+    def test_a_single_removal_while_keys_are_blocked_says_no_key_works(self):
+        _, token = self.admin.add("laptop")
+        self.disk_full()
+        for name in (mcp_clients.REMOVE_MARKER, mcp_clients.BLOCK_MARKER):
+            with self.subTest(marker=name):
+                marker = Path(self.dir, name)
+                marker.write_text("")
+                status, out, _ = self.run_cli_of("revoke", "laptop", "--json")
+                answer = json.loads(out)
+                self.assertEqual((status, answer["code"]), (3, "not_removed_blocked"))
+                for words in ("No key works now", "cleaned up", "revoke-all"):
+                    self.assertIn(words, answer["message"])
+                self.assertNotIn("still works", answer["message"])
+                self.assertIsNone(self.reader().verify(token))
+                marker.unlink()
+
     def run_cli_of(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         status = mcp_admin.main(list(argv), admin=self.admin, out=out, err=err)

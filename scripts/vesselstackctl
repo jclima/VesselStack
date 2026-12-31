@@ -1836,7 +1836,7 @@ mcp_release() {
 # while the saved one still holds the handler.
 mcp_ts_running() {
     local state=''
-    # mcp_status asks once and keeps the answer: the Control Panel gives the whole command 10 seconds.
+    # mcp_status asks once and keeps the answer: the Control Panel gives the whole command 15 seconds.
     case "${MCP_TS_RUNNING:-}" in yes) return 0 ;; no) return 1 ;; esac
     IFS='|' read -r _ state _ <<<"$(remote_status_line 3 2>/dev/null)" || true
     [ "$state" = Running ]

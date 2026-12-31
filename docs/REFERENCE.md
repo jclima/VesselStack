@@ -2534,8 +2534,8 @@ Unreleased. The owner steps are in [Connect your own AI app](BOAT_CHAT.md#connec
   once more before it ends.
 - **Exit codes of a removal.** `agent client revoke --all` exits 0 when no key works, also when it could only block
   them, and then says the list still has to be cleaned up; it exits 3 when the keys still work. `revoke NAME` exits 3
-  when the list cannot be written. It then says that the key still works, which is not so while the keys are already
-  blocked: no key works then. `passphrase` exits 5 when the change was stored and the
+  when the list cannot be written. It then says that the key still works or, while the keys are already blocked, that
+  no key works and the list still has to be cleaned up. `passphrase` exits 5 when the change was stored and the
   removal did not finish. `access strict` exits 0 when the keys are blocked and non-zero when they could not be
   removed.
 - **Control Panel.** Turning on or widening access and adding an app need sign-in, a same-origin `Origin` header, the

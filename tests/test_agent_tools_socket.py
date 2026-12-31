@@ -216,6 +216,36 @@ class ServiceTests(Fake):
         self.assertTrue(health())
         self.assertEqual(2, len(asked), "the answer is kept from when it arrived")
 
+    def test_an_old_answer_is_not_used(self):
+        self.assertEqual(agent_write_client.READ_TIMEOUT, tools_socket.HEALTH_CHECK_SECONDS)
+        now, asking = [0.0], threading.Event()
+
+        def can_write():
+            if asking.is_set():
+                self.release.wait(10)
+            return True
+
+        service = self.service("propose", can_write=can_write, clock=lambda: now[0])
+        health = lambda: service.answer(request("health", {}))["result"]["propose"]
+        self.assertTrue(health())
+        usable = tools_socket.HEALTH_SECONDS + tools_socket.HEALTH_CHECK_SECONDS
+        with mock.patch.object(tools_socket, "SLOT_WAIT", 0.01), service._writing:  # a write holds the place
+            now[0] = usable
+            self.assertTrue(health())
+            now[0] = usable + 1
+            self.assertFalse(health())
+        self.assertTrue(health(), "asked again once the place is free")
+        asking.set()
+        now[0] += usable + 1
+        checker = threading.Thread(target=health)
+        checker.start()
+        end = time.monotonic() + 2
+        while not service._checking and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertFalse(health(), "nor while another caller asks")
+        self.release.set()
+        checker.join(5)
+
     def test_sign_out_and_the_lookup_setting_gate_every_operation(self):
         def broken():
             raise OSError("/secret/path")
