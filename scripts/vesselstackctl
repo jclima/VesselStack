@@ -2254,7 +2254,9 @@ mcp_enable() {
     # Either our own socket holds the port or nothing does.
     if [ "$old_socket" -eq 0 ] && ! mcp_port_free; then
         # An address already published would now hand access keys to whatever holds the port.
-        if mcp_recorded && mcp_release socket-stop; then
+        rc=1
+        if mcp_recorded; then rc=0; mcp_release socket-stop || rc=$?; fi
+        if [ "$rc" -eq 0 ] || { [ "$rc" -eq 2 ] && ! mcp_recorded; }; then
             echo "The tailnet address was removed; nothing else was changed." >&2
         else
             echo "Nothing was changed." >&2
@@ -2514,7 +2516,7 @@ mcp_restore_prepare() {
 # restore does not start. Then connected apps are turned off, so that a restore that fails later does not bring
 # them back, every key is revoked and the port given back.
 mcp_restore_revoke() {
-    local had=0 rc=0
+    local had=0 off=1 rc=0
     if mcp_on || mcp_recorded || ! mcp_no_store; then had=1; fi
     if ! mcp_unpublish; then
         mcp_off_everywhere || true
@@ -2523,10 +2525,14 @@ mcp_restore_revoke() {
         echo "Then run the restore again. Nothing was restored." >&2
         return 1
     fi
-    mcp_off_everywhere || echo "WARNING: connected apps could not be turned off in Boat Chat; see the messages above." >&2
-    mcp_revoke_all || return 1
+    mcp_off_everywhere || { off=0; echo "WARNING: connected apps could not be turned off completely; see the messages above." >&2; }
+    if ! mcp_revoke_all; then
+        [ "$had" -eq 0 ] ||
+            echo "The connected-apps tailnet address was already removed, but their access keys were NOT. Run: sudo vesselstackctl agent client revoke --all" >&2
+        return 1
+    fi
     mcp_release || rc=$?
-    [ "$had" -eq 0 ] ||
+    [ "$had" -eq 0 ] || [ "$off" -eq 0 ] ||
         echo "Connected apps are off: the restore removed their tailnet address and access keys, and that stays so even if the restore fails. To use them again: sudo vesselstackctl agent-mcp enable, then add each app again." >&2
     return "$rc"
 }
@@ -10004,8 +10010,9 @@ restore_reconcile_run() {
                     externals_restored=1 ;;
             esac
             rm -f -- "$journal/removed-units"
+            # Also without a running systemd: the snapshot has put back what the next boot would start.
+            [ "$externals_restored" -eq 0 ] || mcp_rollback_off
             if restore_systemd_running; then
-                [ "$externals_restored" -eq 0 ] || mcp_rollback_off
                 systemctl daemon-reload || {
                     restore_reconcile_fail "$journal" "systemd could not be reloaded after the rollback"
                     return 1

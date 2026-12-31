@@ -805,8 +805,10 @@ said "Connected apps are off: the restore removed"
 [ "$(serve)" = '{}' ] && [ ! -e "$RECORD" ] || fail "failed restore: an address is left"
 [ ! -e "$FAKE/active/vesselstack-agent-mcp.service" ] && [ ! -e "$FAKE/enabled/vesselstack-agent-mcp.socket" ] ||
     fail "failed restore: connected apps came back"
-[ "$(http "$token")" != 503 ] || fail "failed restore: a key works"
 withdrawn_first "failed restore"
+# The adapter is down, so whether the old key still works is asked once apps are on again.
+ok agent-mcp enable
+[ "$(http "$token")" = 401 ] || fail "failed restore: a key works"
 echo "ok - failed restore"
 
 # A heater automation that cannot be removed, together with an address that may be left. The address comes first;
@@ -842,7 +844,9 @@ refused agent client revoke --all
 rm "$STORE"
 mv "$T/elsewhere" "$STORE"
 cp "$STORE/clients.json" "$T/old-clients"
+: > "$LOG"
 ok uninstall
+withdrawn_first uninstall
 [ "$(mode)" = off ] || fail "uninstall kept the mode"
 [ ! -e "$STORE" ] && [ ! -e "$STATE" ] && [ ! -e "$UNITS/vesselstack-agent-mcp.service" ] && [ ! -f "$RECORD" ] \
     && [ "$(serve)" = '{}' ] && [ ! -e "$FAKE/adapter.pid" ] || fail "uninstall left something"

@@ -100,6 +100,10 @@ class Controller(unittest.TestCase):
         self.record.write_text(NAME + "\n")
         self.serve.write_text(json.dumps(OURS))
 
+    def revoke_setup_again(self):
+        self.record.write_text(NAME + "\n")
+        self.serve.write_text(json.dumps(OURS))
+
     def logged(self):
         return self.log.read_text().splitlines()
 
@@ -178,7 +182,31 @@ class Controller(unittest.TestCase):
         run = function("restore_reconcile_run")
         self.assertLess(run.index("restore_restore_externals \"$journal\""), run.index("mcp_rollback_off"))
         self.assertLess(run.index("mcp_rollback_off"), run.index("systemctl daemon-reload"))
-        self.assertIn("mcp_rollback_off", text)
+
+    def test_a_rollback_without_systemd_also_leaves_connected_apps_off(self):
+        # A rescue system: nothing can be reloaded or started, but the next boot reads what was put back.
+        run = function("restore_reconcile_run")
+        start = run.index('            rm -f -- "$journal/removed-units"')
+        step = run[start:run.index("            need_start=1 ;;", start)]
+        self.chat.write_text("Environment=BOAT_CHAT_AGENT_MCP=read\n")
+        result = self.bash("\n".join([
+            f'mcp_chat_set() {{ echo "chat $1" >> "{self.log}"; }}',
+            f'journal="{self.base}"; externals_restored=1',
+            "restore_systemd_running() { return 1; }",
+            step,
+        ]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(["chat off", RELEASED], self.logged())
+
+    def test_a_restore_that_cannot_revoke_says_what_already_happened(self):
+        self.revoke_setup()
+        result = self.bash("mcp_restore_revoke", revoke_status=3)
+        self.assertIn("address was already removed, but their access keys were NOT", result.stderr)
+        self.assertNotIn("Connected apps are off", result.stderr)
+        self.revoke_setup_again()
+        result = self.bash("mcp_off_everywhere() { return 1; }\nmcp_restore_revoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Connected apps are off", result.stderr)
 
     def test_only_one_function_stops_disables_or_removes_the_socket_unit(self):
         release = function("mcp_release")

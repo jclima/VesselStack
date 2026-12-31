@@ -926,7 +926,8 @@ sudo vesselstackctl agent-mcp disable
   A restore then does not start and keeps the keys. Uninstall removes the address first; if it cannot, it deletes
   the keys, holds the port and stops with nothing else removed, with or without `--purge-data`. Remove the address
   as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again. A restore that
-  starts and then fails leaves connected apps off and their keys removed.
+  starts and then fails leaves connected apps off and their keys removed, also when it is rolled back from a rescue
+  system; if the keys cannot be removed, it says so and does not start.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
   A failed switch that had to remove an address says so instead of saying nothing changed.
   A failed `enable` never publishes or keeps an address the socket does not hold.
