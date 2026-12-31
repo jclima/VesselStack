@@ -938,7 +938,7 @@ nano vesselstack.env
 | `BOAT_CHAT_AGENT_TOOLS` | Version 0.21.1. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | No longer used from 0.22.0. Still accepted, with no effect; the installer prints a notice when it is `on`. Allow each heater under [Allowed heaters](BOAT_CHAT.md#allowed-heaters). 0.21.1 used it to permit heater approvals |
-| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connecting your own AI app](../README.md#connecting-your-own-ai-app-not-usable-yet) |
+| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connecting your own AI app](../README.md#connecting-your-own-ai-app-unreleased) |
 
 Connected AI apps, command line (run with `sudo vesselstackctl`):
 
