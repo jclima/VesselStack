@@ -106,6 +106,14 @@ class Paths(Boat):
         self.assertEqual(self.run_helper("apps", "finish").returncode, 0)
         self.assertFalse(self.marker.exists())
 
+    def test_finishing_a_blocked_removal_says_no_key_works(self):
+        (self.base / "agent-mcp/fail").write_text("")
+        (self.apps / "apps-blocked").write_text("")
+        done = self.run_helper("apps", "finish")
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertIn("No app key works now", done.stderr)
+        self.assertIn("sudo vesselstackctl agent client revoke --all", done.stderr)
+
     def test_boat_chat_alone_and_a_refused_change_remove_nothing(self):
         for args, stdin in ((("passphrase", "set", "chat", "--stdin"), PASS + "\n"),
                             (("passphrase", "clear", "chat"), ""),
@@ -273,7 +281,7 @@ class SecondMarker(unittest.TestCase):
             return True
 
     def test_keys_stay_refused_when_the_passphrase_did_not_change(self):
-        for point in ("before the write",):
+        for point in ("before the write", "before the marker is cleared"):
             with self.subTest(point=point):
                 self.assertTrue(self.check(point, succeeds=False))
 

@@ -2536,7 +2536,7 @@ mcp_status() {
             ! command -v tailscale >/dev/null 2>&1 || state=$(mcp_serve_state "$name")
             MCP_SEEN_STATE=$state
             if [ "$state" != ours ] && command -v tailscale >/dev/null 2>&1; then
-                # Any readable state means Tailscale was Running; no third call within the panel's 10 seconds.
+                # Any readable state means Tailscale was Running, so it is not asked a third time.
                 if [ "$state" != unreadable ] || mcp_ts_running; then MCP_TS_RUNNING=yes; else MCP_TS_RUNNING=no; fi
             fi
             if [ "$state" = ours ]; then published=true; address="https://$name/mcp"

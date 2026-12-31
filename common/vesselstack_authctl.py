@@ -105,7 +105,11 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
     if (group, verb, rest) == ("apps", "finish", []):
         if auth.finish_apps_removal():
             return 0
-        err.write("Connected AI apps still have to be removed. Run: sudo vesselstackctl agent client revoke --all\n")
+        if auth.apps_blocked(auth.apps_directory()):
+            err.write("No app key works now, but the list of connected AI apps still has to be cleaned up. When there "
+                      "is space on the boat computer, run: sudo vesselstackctl agent client revoke --all\n")
+        else:
+            err.write("Connected AI apps still have to be removed. Run: sudo vesselstackctl agent client revoke --all\n")
         return EXIT_APPS_LEFT
     try:
         stores = stores_for(auth)
