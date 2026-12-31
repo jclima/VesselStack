@@ -7,7 +7,7 @@ Semantic Versioning.
 
 No unreleased changes.
 
-## 0.22.1 - 2026-12-30
+## 0.22.1 - 2026-12-31
 
 A privacy fix for Boat Chat. **Update if you use an online AI service.**
 
@@ -74,9 +74,9 @@ were not tested.
 - Boat names (yours, AIS targets and places) are also found with accents, `ß` or
   ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's
   known position are found with a line break or tab inside them.
-- Positions are withheld in many more formats, both halves; see
-  [what is sent](docs/BOAT_CHAT.md). A number beside a withheld position is
-  withheld with it.
+- Positions are withheld in many more formats, usually both halves (see
+  [Limits](#limits) for exceptions); see [what is sent](docs/BOAT_CHAT.md). A
+  number beside a withheld position is withheld with it.
 - Short lists such as `[1,2.5]` or `1,2,3` are withheld, as 0.22.0 did. In free
   text `12,345 W` is withheld as a possible longitude. A reading such as
   `1,200 W` in ordinary text is withheld as in 0.22.0 where 0.22.0 withheld it

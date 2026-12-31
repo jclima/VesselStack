@@ -156,8 +156,8 @@ by the 0.20.0 installer.
 ## 0.22.1: what Boat Chat sends to a hosted AI service
 
 **What was checked**, on a development Mac with fictional data (2026-12-30 and
-2026-12-31). `4f42dde` is the last commit that changed code or tests. The commit
-after it changes documentation only.
+2026-12-31). `4f42dde` is the last commit that changed code or tests. The commits
+after it change documentation only.
 
 At `4f42dde`:
 
@@ -210,7 +210,7 @@ At `4f42dde`:
 
 **Not checked:** no real AI service was contacted. No install on a physical
 Raspberry Pi, offline upgrade or lifecycle check on a real boat computer has been
-done. CI has not run on these commits. The tests not run by the commands above,
+done. CI had not run when this was written. The tests not run by the commands above,
 such as the real systemd and Home Assistant container tests, were not run.
 
 ## 0.22.0: easy sign-in, the boat address and allowed heaters

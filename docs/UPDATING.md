@@ -135,7 +135,7 @@ unmounted mount folder empty.
 ### Upgrading to 0.22.1
 
 0.22.1 fixes what Boat Chat could send to an online AI service. Read the
-[release notes](../CHANGELOG.md#0221---2026-12-30), which say what 0.22.0 and
+[release notes](../CHANGELOG.md#0221---2026-12-31), which say what 0.22.0 and
 earlier could send. It changes no setting. Upgrades are from 0.22.0 or 0.21.1.
 **From 0.21.1 or earlier, also read [Upgrading to 0.22.0](#upgrading-to-0220):
 its heater, backup and sign-in warnings apply to you.**
