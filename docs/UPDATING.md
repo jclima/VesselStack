@@ -143,7 +143,9 @@ its heater, backup and sign-in warnings apply to you.**
 The document index rebuilds itself once. Verify with `sudo vesselstackctl doctor`
 and ask Boat Chat about a document you know. `sudo vesselstackctl reindex` builds
 the index again if a search finds nothing. Excerpts, earlier turns or readings can
-now show as withheld, and document results can come in a different order.
+now show as withheld, and document results can come in a different order. See the
+[limits](../CHANGELOG.md#limits) for the everyday marks that can cause this. Data
+an earlier release already sent cannot be recalled.
 
 To roll back, [restore the pre-update backup](#rollback). **The older release
 sends the hidden details again.**

@@ -13,44 +13,46 @@ A privacy fix for Boat Chat. **Update if you use an online AI service.**
 
 ### What 0.22.0 and earlier could send
 
-This applies when Boat Chat uses an online AI service, or a model on another
-computer. **Turning Boat lookups off did not prevent it.** Each item was
-reproduced with a made-up boat, with the requests captured before they left. The
-ranges say which releases sent it in those tests.
+You are affected if Boat Chat uses an online AI service, or a model on another
+computer. A model that runs on the boat computer keeps the text on board.
+**Turning Boat lookups off did not prevent it.** Every release tag from 0.4.1 to
+0.22.0 was probed with a made-up boat and documents, capturing one OpenAI request
+without lookups before it left. 0.22.0 was also captured with the other services
+and with lookups.
 
-- **Your boat's name.** 0.4.1 to 0.21.0 sent a name written in your documents.
-  0.21.1 to 0.22.0 sent a name with accents or similar letters (such as `É`)
-  from your boat facts, with lookups off or on.
-- **MMSI and call sign** written in your documents: 0.4.1 to 0.9.1.
-- **A position, in part or whole.**
-  - Signed decimal degrees in your documents: 0.4.1 to 0.13.0.
-  - A hemisphere letter on one half only (`N48.12345, -123.45678`), NMEA
-    `ddmm.mmmm`, the `º` sign, `latitude`/`longitude` keys, `#map=` map links
-    and labelled grid squares: every release tested, 0.4.1 to 0.22.0. 0.22.0
-    also sent the first over the Telegram bridge.
-  - A position with a degree sign in your boat facts: 0.21.1 to 0.22.0, with
-    lookups off or on. Assume earlier releases sent it too.
-  - Comma decimals such as `37,123 N, 122,345 W`: 0.4.1 to 0.13.0, and 0.21.1 to
-    0.22.0 in lookup results.
-- **IP addresses, MAC addresses and `*.ts.net` names** in your documents: every
-  release tested, 0.4.1 to 0.22.0.
-- 0.22.0 also did not withhold these forms (checked against 0.22.0 only): two
-  decimals with a hemisphere letter such as `48.12 N, 123.46 W`,
-  `48-07.4N 123-27.4W`, map links with `centerx:`/`centery:` or `cp=`, XML
-  `<latitude>` elements, `latitude is 48.12345`, a MAC address written as twelve
-  hex digits or with `_`, and a local IP address written with `_` or `-`.
-- **The value of a Home Assistant hotspot entity** in lookup results: tested in
-  0.22.0. Assume 0.21.1 and 0.21.2 sent it too.
+- **A position, in part or whole.** 0.4.1 to 0.22.0 sent one from your documents
+  with a hemisphere letter on one half only (`N48.12345, -123.45678`) or in NMEA
+  text (`ddmm.mmmm`). 0.4.1 to 0.13.0 also sent comma decimals
+  (`37,123 N, 122,345 W`). 0.22.0 sent comma decimals in lookup results; assume
+  0.14.0 to 0.21.2 did too.
+  0.22.0 also sent the half-marked longitude over the Telegram bridge, and a
+  position with a degree sign from your boat facts, with lookups off or on.
+  Assume earlier releases did too.
+- **IP addresses** in your documents: 0.4.1 to 0.22.0.
+- **Your boat's name.** 0.4.1 to 0.21.0 sent an accented name (such as `É`) from
+  your documents or boat facts. 0.22.0 sent an accented name from your boat facts, with lookups
+  off or on. Assume 0.21.1 and 0.21.2 did too.
+- **MAC addresses** in your documents: 0.22.0. Assume earlier releases sent them.
+- Earlier checks, not repeated for this release, also found signed decimal
+  degrees, the `º` sign, `latitude`/`longitude` keys, `#map=` map links, labelled
+  grid squares and, in older releases, the MMSI and call sign written in your
+  documents. Assume your release sent them.
+- 0.22.0's filters also passed these forms (checked by calling the filters, not by
+  capturing requests): two decimals with a hemisphere letter
+  (`48.12 N, 123.46 W`), degrees joined by hyphens (`48-07.4N 123-27.4W`), map
+  links with `centerx:`/`centery:` or `cp=`, XML `<latitude>` elements,
+  `latitude is 48.12345`, `*.ts.net` names, a MAC address written as twelve hex
+  digits or with `_`, and a local IP address written with `_`. Assume the value of
+  a Home Assistant hotspot entity could be sent too.
 
-Releases before 0.10.0 had no privacy filter for these requests. Releases before
-0.4.1 were not tested. A model that runs on the boat computer keeps the text on
-board.
+Assume earlier releases are affected by everything here. Releases before 0.4.1
+were not tested.
 
 ### What to do
 
 1. Update to 0.22.1. [Upgrade guide](docs/UPDATING.md#upgrading-to-0221).
-2. Assume anything listed above that you had in documents or chats may have been
-   sent. **Data already sent cannot be recalled**; the service's own retention
+2. Assume anything listed above that you had in documents, boat facts or chats
+   may have been sent. **Data already sent cannot be recalled**; the service's own retention
    rules apply to it.
 3. Nothing else is needed. The document index rebuilds itself once.
 
@@ -66,9 +68,8 @@ board.
 - Text that holds a written-out escape or a character that does not show is
   checked again with it decoded. If a private value can be read there, the whole
   excerpt, chat turn or reading is replaced with `[withheld]`; in your Boat Chat
-  instructions only the lines that hold it (up to three together) are. In that
-  check a power reading or a version number counts too, so text that only
-  describes such examples can be withheld. The selectors and joiners inside emoji
+  instructions only the lines that hold it (up to three together) are. In that check a version number counts too, so text that only describes such an
+  example can be withheld. The selectors and joiners inside emoji
   are not treated as hidden characters. Other text is redacted word by word.
 - Boat names (yours, AIS targets and places) are also found with accents, `ß` or
   ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's
@@ -82,9 +83,9 @@ board.
   (your question, earlier turns, other text in an answer without lookups,
   Telegram), and only the reading goes; a number merely beside a no-break or thin
   space does not withhold the whole text, but the whole text is still withheld if
-  a private value or position can be read across the space. Looked-up readings are
-  unaffected,
-  including a reading that carries its unit in a field of its own.
+  a private value or position can be read across the space. A
+  reading looked up in its own field is not affected, including one that carries
+  its unit in a field of its own; a lookup of a document passage can be.
 - Where a string holds a hidden character or written-out escape (`&amp;`, `%20`,
   a byte-order mark) and also a reading such as `1,200 W`, only the reading goes,
   unless something private is found too.
@@ -112,17 +113,38 @@ board.
 
 ### Limits
 
-- No filter catches everything. A value disguised as look-alike letters, spelled
-  out or in another encoding is not recognised. Neither is a position in forms
-  other than those listed (such as `4807N 12327W`, `x:`/`y:` keys, UTM or words),
-  a bare number column in a table (unless it equals the boat's known position),
-  an IPv6 address or `*.ts.net` name broken by a line break, or a position other
-  than the boat's own broken inside a number by a line break.
+- No filter catches everything. A value deliberately disguised with hidden
+  characters, glued to letters, spelled out, in another encoding or in a format
+  not recognised can pass. So can a position in forms other than those listed
+  (such as `4807N 12327W`, `x:`/`y:` keys, UTM or words), a bare number column in
+  a table (unless it equals the boat's known position), an IPv6 address or
+  `*.ts.net` name broken by a line break, and a position other than the boat's own
+  broken inside a number by a line break.
+- Degrees, minutes and seconds separated by spaces with the longitude first are
+  not recognised. A position joined by hyphens directly after a word or dash keeps
+  its first half. A longitude alone written as `75-12.5 W` or `7512.50 W` is not
+  withheld.
+- In ordinary text a figure such as `1,200 W` may be withheld as a possible
+  longitude, as in 0.22.0. A reading looked up in its own field is not affected; a
+  lookup of a document passage can be. In your Boat Chat instructions and in
+  lookup results such a figure is otherwise kept as power, as in 0.22.0 (a
+  looked-up document passage that holds a hidden character or written-out mark can
+  lose it), so a west
+  longitude under 10 degrees written alone that way passes unless it is the boat's
+  known position.
+- Everyday marks can get a whole passage or message withheld when it also holds
+  something that looks private, such as a four-part version number: `&amp;`,
+  `&nbsp;`, `%20`, a Windows path, or a file saved with a byte-order mark. Such a
+  passage may also not be found by search. A reading written straight after a
+  written-out break such as `\n` can get a whole passage withheld by itself.
+- Numbers that look like addresses are removed.
 - A name hidden by two different invisible characters used differently before and
   inside it is not found.
-- In your Boat Chat instructions and in lookup results, a west longitude under 10
-  degrees written alone with three comma decimals and an ordinary space, such as
-  `5,123 W`, reads as watts unless it is the boat's known position, as in 0.22.0.
+- A comparison with 0.22.0 on generated text found that 0.22.1 can send a few
+  unusual spellings of numbers and positions that 0.22.0 withheld.
+- A position with a written-out or hidden mark between its two halves can lose
+  only one of them.
+- With very large document folders, answers can be slower.
 - No real AI service was contacted in testing.
 - No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
   real boat computer has been done.

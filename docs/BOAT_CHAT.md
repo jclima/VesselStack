@@ -816,13 +816,24 @@ A half with a label or a hemisphere letter takes a bare signed partner with it,
 across at most two line breaks. A number equal to the boat's known position is
 withheld on its own.
 
-Some limits: a value disguised in another way (look-alike letters, spelling it
-out, other encodings such as Base64) is not recognised, and neither is a name
+Everyday marks (`&amp;`, `&nbsp;`, `%20`, a Windows path, a byte-order mark at the
+start of a file) can get a whole passage or message withheld when it also holds
+something that looks private, such as a four-part version number, and such a
+passage may not be found by search. A power figure such as `1,200 W` may be
+withheld from ordinary text or a looked-up document passage; a reading looked up
+in its own field is not affected. Numbers that look like addresses are removed.
+With very large document folders, answers can be slower.
+
+Some limits: a value disguised in another way (hidden characters used to break it
+up, letters glued to it, look-alike letters, spelling it out, other encodings such
+as Base64) can pass, and so can a name
 hidden by two different invisible characters used differently before and inside
 it. Positions are not recognised as whole degrees without a mark, `4807N`,
 `x:`/`y:` keys, halves split by `|`, bare number columns in tables (unless they
 equal the known position), unlabelled grid squares, UTM and other grids, or
-words. A position other than the boat's own broken inside a number by a line
+words. Degrees, minutes and seconds separated by spaces with the longitude first,
+and a lone longitude such as `75-12.5 W` or `7512.50 W`, are not recognised. A
+hyphenated position directly after a word or dash keeps its first half. A position other than the boat's own broken inside a number by a line
 break, and an IPv6 address or `*.ts.net` name broken by one, can pass. So can an
 address broken twice or broken before its separator.
 
@@ -830,7 +841,8 @@ A figure such as `1,200 W` reads like a west longitude. It is kept as power only
 where 0.22.0 kept it: in your Boat Chat instructions and in lookup results, with
 an ordinary space or none, unless it equals the boat's known position or a
 latitude is beside it. So a west longitude under 10 degrees written that way can
-pass there. In a question, an earlier turn, other text in an answer without
+pass there, although a looked-up document passage that holds a hidden character or
+written-out mark can lose it. In a question, an earlier turn, other text in an answer without
 lookups and in Telegram, the figure is withheld, and only the figure. A looked-up
 reading with its unit in a field of its own is not affected.
 Some over-hiding remains: short lists such as `[1,2.5]` or `1,2,3`, two numbers

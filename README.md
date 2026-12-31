@@ -203,11 +203,11 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ### 0.22.1
 
-A privacy fix for Boat Chat. **Update if you use an online AI service.** 0.22.0
-and earlier could send an accented boat name, a position in some formats, IP or
-MAC addresses and `*.ts.net` names, **also with Boat lookups off**. Older
-releases sent more, including any boat name. Data already sent cannot be
-recalled. The [release notes](CHANGELOG.md#0221---2026-12-30) say what was found
+A privacy fix for Boat Chat. **Update if you use an online AI service, or a model
+on another computer.** 0.22.0 and earlier could send an accented boat name, a
+position in some formats, IP or MAC addresses and `*.ts.net` names, **also with
+Boat lookups off**. Assume all earlier releases are affected. Data already sent
+cannot be recalled. The [release notes](CHANGELOG.md#0221---2026-12-30) say what was found
 in which releases, and the [upgrade guide](docs/UPDATING.md#upgrading-to-0221)
 says how to update and verify. No install on a physical Raspberry Pi, offline
 upgrade or lifecycle check on a real boat computer has been done, and no real AI
@@ -236,7 +236,8 @@ service was contacted in testing. **Rolling back brings the problem back.**
   question, earlier turns, other text in an answer without lookups, Telegram);
   only the reading goes. A number merely beside a no-break or thin space does not
   withhold the whole text, but the whole text is still withheld if a private value
-  or position can be read across the space. Looked-up readings are not affected. From 10,000 up,
+  or position can be read across the space. A reading looked up in its own
+  field is not affected; a lookup of a document passage can be. From 10,000 up,
   as in `12,345 W`, it is withheld as a possible longitude everywhere in free
   text. A number range written against or after a
   direction letter, such as `10-12W` or `N 10-15`, reads as half a position;
@@ -247,6 +248,13 @@ service was contacted in testing. **Rolling back brings the problem back.**
   reading such as `1,150.5 W` can be withheld as a position. Another vessel's
   MMSI written after a sign such as `nº` is withheld, and so are degrees,
   minutes and seconds separated by spaces.
+- **Limits.** `&amp;`, `&nbsp;`, `%20`, Windows paths and files saved with a
+  byte-order mark can get a whole passage or message withheld when it also holds
+  something that looks private, such as a four-part version number, and such a
+  passage may not be found by search. A figure such as `1,200 W` in ordinary text,
+  or in a looked-up document passage, may be withheld as a possible longitude.
+  Disguised values and unrecognised formats can pass; see the
+  [full list](CHANGELOG.md#limits).
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
