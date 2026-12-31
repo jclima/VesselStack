@@ -205,7 +205,8 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 A privacy fix for Boat Chat. **Update if you use an online AI service.** 0.22.0
 and earlier could send an accented boat name, a position in some formats, IP or
-MAC addresses and `*.ts.net` names, **also with Boat lookups off**. Data already sent cannot be
+MAC addresses and `*.ts.net` names, **also with Boat lookups off**. Older
+releases sent more, including any boat name. Data already sent cannot be
 recalled. The [release notes](CHANGELOG.md#0221---2026-12-30) say what was found
 in which releases, and the [upgrade guide](docs/UPDATING.md#upgrading-to-0221)
 says how to update and verify. No install on a physical Raspberry Pi, offline

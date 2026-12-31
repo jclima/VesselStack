@@ -373,7 +373,7 @@ as coming from the boat computer itself, so its refusal of public addresses in
 easy mode does not apply to the panel.
 
 What you enter depends on the boat's [sign-in mode](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
-The easy-mode behavior below is included in VesselStack 0.22.1.
+The easy-mode behavior below is included in VesselStack 0.22.0.
 
 **Easy mode.** The panel has one field, **Boat code**, which also accepts the
 crew passphrase. The panel sends it once, through Home Assistant, to Boat Chat's
@@ -800,6 +800,8 @@ out, other encodings such as Base64) is not recognised. Neither is a name, numbe
 or address broken in the middle by a real line break or tab, bare number columns
 in a table (unless they equal the known position), whole degrees without a mark,
 unlabelled grid squares, UTM and other grids, or positions described in words.
+A west longitude under 100 degrees written alone with three comma decimals, such
+as `37,123 W`, reads as watts unless it equals the boat's known position.
 Some over-hiding remains: two numbers such as `3.5/1` can read as a position.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing

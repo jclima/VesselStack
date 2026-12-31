@@ -503,6 +503,11 @@ def _agent_pattern(pattern: re.Pattern[str]) -> re.Pattern[str]:
     # value wherever it starts anyway, would be tried at every position of a long word or number.
     if not _LOOSE.get() or pattern in (COORD_DIRECTION_RE, _AGENT_TAILNET_RE, _AGENT_DISTANCE_RE):
         return pattern
+    return _agent_loosened(pattern)
+
+
+@functools.lru_cache(maxsize=4096)  # one per pattern; a busy harbour has more than re's own cache holds
+def _agent_loosened(pattern: re.Pattern[str]) -> re.Pattern[str]:
     return re.compile(re.sub(_LOOKAROUND_RE, "", pattern.pattern), pattern.flags)
 
 
@@ -517,8 +522,8 @@ def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
     return _agent_sub(pattern, "[withheld]", text) != text
 
 
-# "1,250 W" is power, though it also reads as a westward longitude.
-_WATTS_RE = re.compile(r"(\d{1,3},\d{3}(?:\.\d+)?)[ \u00a0\u202f\u2009]?W")
+# "1,250 W" is power, though it also reads as a westward longitude.  From 100,000 up it is read as a longitude.
+_WATTS_RE = re.compile(r"(?<!\d)(\d{1,2},\d{3}(?:\.\d+)?)[ \u00a0\u202f\u2009]?W")
 
 
 def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
@@ -9473,7 +9478,10 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
         part = _agent_replace(part, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
         part = _agent_replace(part, seed.get("place_patterns") or [])
         # One pattern for each number, so that one found in passing does not hide another that overlaps it.
-        part = _agent_replace(part, [_agent_digits_pattern(number) for number in seed.get("vessel_mmsis") or ()])
+        numbers = seed.get("_vessel_mmsi_patterns")
+        if numbers is None:  # once for the answer: a busy harbour has hundreds
+            numbers = seed["_vessel_mmsi_patterns"] = [_agent_digits_pattern(n) for n in seed.get("vessel_mmsis") or ()]
+        part = _agent_replace(part, numbers)
         if not share_identity:
             patterns = seed.get("_identity_patterns")
             if patterns is None:

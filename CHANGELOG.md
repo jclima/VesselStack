@@ -15,25 +15,29 @@ A privacy fix for Boat Chat. **Update if you use an online AI service.**
 
 This applies when Boat Chat uses an online AI service, or a model on another
 computer. **Turning Boat lookups off did not prevent it.** Each item was
-reproduced with a made-up boat, with the requests captured before they left.
+reproduced with a made-up boat, with the requests captured before they left. The
+ranges say which releases sent it in those tests.
 
-- **A boat name with accents or similar letters** (such as `É`), from your boat
-  facts or a document, with a question. With lookups off this was found from
-  0.4.1 to 0.21.0 through a note in the document library, and in 0.22.0 through
-  the boat facts file. 0.22.0 also sent it in lookup results.
-- **A position, in part or whole**, written in your documents, notes, names,
-  earlier turns or question in some formats: a hemisphere letter on one half only
-  (`N48.12345, -123.45678`, also sent over the Telegram bridge), NMEA
-  `ddmm.mmmm`, comma decimals such as `37,123 N, 122,345 W`, the `º` or `˚`
-  sign, `latitude`/`longitude` keys, some map links and labelled grid squares.
-  The first two were reproduced in every release tested, 0.4.1 to 0.22.0.
-- **IP addresses, MAC addresses and `*.ts.net` names** in documents, names,
-  lookup results or typed text, and the value of a Home Assistant hotspot entity
-  in lookups. IP addresses were reproduced in every release tested, 0.4.1 to
-  0.22.0; the others in 0.22.0.
+- **Your boat's name.** 0.4.1 to 0.21.0 sent a name written in your documents.
+  0.21.1 to 0.22.0 sent a name with accents or similar letters (such as `É`)
+  from your boat facts, with lookups off or on.
+- **MMSI and call sign** written in your documents: 0.4.1 to 0.9.1.
+- **A position, in part or whole.**
+  - Signed decimal degrees in your documents: 0.4.1 to 0.13.0.
+  - A hemisphere letter on one half only (`N48.12345, -123.45678`) and NMEA
+    `ddmm.mmmm`: every release tested, 0.4.1 to 0.22.0. 0.22.0 also sent the
+    first over the Telegram bridge.
+  - Comma decimals such as `37,123 N, 122,345 W`: 0.4.1 to 0.13.0, and 0.22.0 in
+    lookup results.
+  - The `º` or `˚` sign, `latitude`/`longitude` keys, some map links and labelled
+    grid squares: 0.22.0.
+- **IP addresses** in your documents: every release tested, 0.4.1 to 0.22.0.
+  **MAC addresses, `*.ts.net` names** and the value of a Home Assistant hotspot
+  entity: 0.22.0.
 
-Releases before 0.4.1 were not tested. A model that runs on the boat computer
-keeps the text on board.
+Releases before 0.10.0 had no privacy filter for these requests. Releases before
+0.4.1 were not tested. A model that runs on the boat computer keeps the text on
+board.
 
 ### What to do
 
@@ -98,7 +102,10 @@ keeps the text on board.
   out or in another encoding is not recognised, and neither is a name, number or
   address broken in the middle by a real line break or tab, a bare number column
   in a table (unless it equals the boat's known position), a UTM position or a
-  position described in words. See [what is sent](docs/BOAT_CHAT.md).
+  position described in words. A west longitude under 100 degrees written alone
+  with three comma decimals, such as `37,123 W`, reads as watts when the boat's
+  position is unknown; 0.22.0 withheld that from answers without lookups. See
+  [what is sent](docs/BOAT_CHAT.md).
 - No real AI service was contacted in testing.
 - No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
   real boat computer has been done.

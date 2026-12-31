@@ -60,6 +60,7 @@ FORMATS = [
  ("after a waypoint number, one line", "Waypoint 3 48.12345 -123.45678"),
  ("low precision, comma", "48.12,123.45"),
  ("map !1d!2d", "https://www.google.com/maps/dir//x/data=!1d-123.45678!2d48.12345"),
+ ("three-digit west longitude alone", "123,456 W"),
  ("map !3d!4d reversed", "https://maps.example/x!4d-123.45678!3d48.12345"),
 ]
 SECRETS = ["48.12", "48,12", "123.45", "123,45", "07'24", "07\u2032 24", "27'14", "27\u2032 14", "07.407", "27.141", "4807.4", "12327.1",
