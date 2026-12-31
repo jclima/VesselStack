@@ -5,28 +5,52 @@ Semantic Versioning.
 
 ## Unreleased
 
-### Boat Chat privacy
+No unreleased changes.
 
-**What 0.22.0 and earlier could send to an online AI service, and who is
-affected.**
+## 0.22.1 - 2026-12-30
 
-- If your boat's name has accents or similar letters (such as `É`) and you use an
-  online AI service in Boat Chat, the name could be sent with a question, whether
-  or not Boat lookups were on.
-- A position written in your documents, notes, names or typed text could be sent
-  in part or whole when written as `N48.12345, -123.45678` (a hemisphere letter
-  on one half only), with comma decimals such as `37,123 N, 122,345 W`, as NMEA
-  `ddmm.mmmm`, with the `º` or `˚` sign, as `latitude`/`longitude` keys, in some
-  map links, or as a labelled grid square.
-- A model that runs on the boat computer keeps the text on board.
+A privacy fix for Boat Chat. **Update if you use an online AI service.**
 
-After the update these are withheld. Some text is now hidden that did not need to
-be: a whole excerpt, chat turn or reading can go when it holds an escape or an
-invisible character and a private value can be read in it, and a number beside a
-position goes with it. No filter catches everything; see
-[what is sent](docs/BOAT_CHAT.md). Text already sent to a service stays subject
-to that service's retention.
+### What 0.22.0 and earlier could send
 
+This applies when Boat Chat uses an online AI service, or a model on another
+computer. **Turning Boat lookups off did not prevent it.** Each item was
+reproduced with a made-up boat, with the requests captured before they left.
+
+- **A boat name with accents or similar letters** (such as `É`), from your boat
+  facts or a document, with a question. With lookups off this was found from
+  0.4.1 to 0.21.0 through a note in the document library, and in 0.22.0 through
+  the boat facts file. 0.22.0 also sent it in lookup results.
+- **A position, in part or whole**, written in your documents, notes, names,
+  earlier turns or question in some formats: a hemisphere letter on one half only
+  (`N48.12345, -123.45678`, also sent over the Telegram bridge), NMEA
+  `ddmm.mmmm`, comma decimals such as `37,123 N, 122,345 W`, the `º` or `˚`
+  sign, `latitude`/`longitude` keys, some map links and labelled grid squares.
+  The first two were reproduced in every release tested, 0.4.1 to 0.22.0.
+- **IP addresses, MAC addresses and `*.ts.net` names** in documents, names,
+  lookup results or typed text, and the value of a Home Assistant hotspot entity
+  in lookups. IP addresses were reproduced in every release tested, 0.4.1 to
+  0.22.0; the others in 0.22.0.
+
+Releases before 0.4.1 were not tested. A model that runs on the boat computer
+keeps the text on board.
+
+### What to do
+
+1. Update to 0.22.1. [Upgrade guide](docs/UPDATING.md#upgrading-to-0221).
+2. Assume anything listed above that you had in documents or chats may have been
+   sent. **Data already sent cannot be recalled**; the service's own retention
+   rules apply to it.
+3. Nothing else is needed. The document index rebuilds itself once.
+
+### What changes
+
+- Some text is now hidden that did not need to be. When text holds a written-out
+  escape or a character that does not show, and a private value can be read in
+  it, the whole excerpt, chat turn or reading is replaced with `[withheld]`. A
+  number beside a position goes with it.
+- Document search for a hosted service can return results in a different order,
+  or nothing for a boat fact.
 - Document search for a hosted AI service now removes hidden details before it
   matches, ranks and counts passages, not only from the text it returns. The boat
   facts file is no longer searched for a hosted service; the boat overview lookup
@@ -65,8 +89,22 @@ to that service's retention.
   after a dot, as packet listings write it, is removed; a public one with a port
   of 255 or less can still pass. An address written another way can
   still pass.
+- The Control Panel no longer waits forever if the Boat Chat settings override
+  file has been replaced by a pipe (a FIFO); it refuses it, as it does a link.
+
+### Limits
+
+- No filter catches everything. A value disguised as look-alike letters, spelled
+  out or in another encoding is not recognised, and neither is a name, number or
+  address broken in the middle by a real line break or tab, a bare number column
+  in a table (unless it equals the boat's known position), a UTM position or a
+  position described in words. See [what is sent](docs/BOAT_CHAT.md).
+- No real AI service was contacted in testing.
+- No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
+  real boat computer has been done.
 - **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
-  The older release has the earlier behaviour again.
+  **Rolling back brings the problem back:** the older release sends these details
+  again.
 
 ## 0.22.0 - 2026-12-30
 

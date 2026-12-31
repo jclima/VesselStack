@@ -150,7 +150,7 @@ or raw status text is sent by the Control Panel.
 
 ### Optional inline Home Assistant Boat Chat
 
-Version 0.22.0 includes an optional Home Assistant custom component. It adds a
+Version 0.22.1 includes an optional Home Assistant custom component. It adds a
 sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
 by default and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
@@ -201,13 +201,16 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### Unreleased
+### 0.22.1
 
-Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased),
-which says who is affected by what 0.22.0 and earlier could send: owners of a
-boat with an accented name who use an online AI service (with or without Boat
-lookups), and anyone with a position written in one of the formats below in
-documents, notes or typed text.
+A privacy fix for Boat Chat. **Update if you use an online AI service.** 0.22.0
+and earlier could send an accented boat name, a position in some formats, IP or
+MAC addresses and `*.ts.net` names, **also with Boat lookups off**. Data already sent cannot be
+recalled. The [release notes](CHANGELOG.md#0221---2026-12-30) say what was found
+in which releases, and the [upgrade guide](docs/UPDATING.md#upgrading-to-0221)
+says how to update and verify. No install on a physical Raspberry Pi, offline
+upgrade or lifecycle check on a real boat computer has been done, and no real AI
+service was contacted in testing. **Rolling back brings the problem back.**
 
 - **Hosted document search.** Hidden details are removed before passages are
   matched and ranked, and the boat facts file is not searched. Results for a
@@ -232,7 +235,7 @@ documents, notes or typed text.
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
   the three allowed in an answer.
-- **Network details.** A hosted service no longer gets Wi-Fi names from Home
+- **Network details.** A hosted service no longer gets hotspot names from Home
   Assistant, or IP addresses, MAC addresses and `*.ts.net` names from your
   question, earlier turns, names, lookup results or documents. Times, NMEA PGNs
   and readings are kept. A four-part number is kept as a version only right after

@@ -355,7 +355,7 @@ protection.
 
 ### Inline Home Assistant Boat Chat
 
-Version 0.22.0 includes an optional Home Assistant custom component. It adds a
+Version 0.22.1 includes an optional Home Assistant custom component. It adds a
 **Boat Chat** item to the Home Assistant sidebar. It is an ask-only panel, not
 the full Boat Chat: it asks a question and shows the answer with the readings
 used. It has no Settings, maintenance, approvals or device list. It does not
@@ -373,7 +373,7 @@ as coming from the boat computer itself, so its refusal of public addresses in
 easy mode does not apply to the panel.
 
 What you enter depends on the boat's [sign-in mode](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
-The easy-mode behavior below is included in VesselStack 0.22.0.
+The easy-mode behavior below is included in VesselStack 0.22.1.
 
 **Easy mode.** The panel has one field, **Boat code**, which also accepts the
 crew passphrase. The panel sends it once, through Home Assistant, to Boat Chat's
