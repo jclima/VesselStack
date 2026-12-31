@@ -3852,6 +3852,15 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await show({ job: { number: 3, mode: 'propose', running: true, ok: null, message: '' } });
     assert.match(text('#am-state'), /Turning it on/);
     assert.equal(node('#am-off').disabled, true);
+    // Removing does not wait for the switch job.
+    assert.equal(node('#am-remove-all').disabled, false);
+    assert.equal(node('#am-remove-yes').disabled, false);
+    const row = node('#am-list').children[0].find((element) => element.tagName === 'button')[0];
+    assert.notEqual(row.disabled, true);
+    const sent = posts.length;
+    reply = async () => ok({ ok: true, message: 'Removed.' });
+    await row.onclick();
+    assert.deepEqual(posts.slice(sent), [{ path: '/api/agent/mcp/revoke', body: { id: 'a1b2c3d4' } }]);
     await show({ mode: 'propose', job: { number: 3, mode: 'propose', running: false, ok: true, message: 'Your own AI app is on and may propose changes.' } });
     assert.match(text('#am-status'), /may propose changes/);
     await ui.ownSwitch('off');

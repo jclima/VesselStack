@@ -5078,9 +5078,10 @@ function renderOwnAi() {
 function ownSync() {
   const data = state.own.data;
   const busy = state.own.busy || Boolean(data?.job?.running);
-  const mayRemove = Boolean(data?.secure) && !busy;
-  const mayAdd = mayRemove && Boolean(data?.allow_secure && data?.passphrase_set);
-  $("#am-off").disabled = !mayRemove;
+  const mayRemove = Boolean(data?.secure) && !state.own.busy;  // removing an app does not wait for a switch
+  const maySwitch = Boolean(data?.secure) && !busy;
+  const mayAdd = maySwitch && Boolean(data?.allow_secure && data?.passphrase_set);
+  $("#am-off").disabled = !maySwitch;
   $("#am-read").disabled = !mayAdd || !data?.available;
   $("#am-propose").disabled = !mayAdd || !data?.available;
   $("#am-add").disabled = !mayAdd;

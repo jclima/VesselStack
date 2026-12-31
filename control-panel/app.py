@@ -4063,7 +4063,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": self.locked_message(agent_changes.NOT_SECURE), "reason": "not_secure"})
             return
         if route == "revoke":
-            self.send_json(*agent_mcp.revoke(payload, CTL, child_environment()))
+            self.send_json(*agent_mcp.revoke(payload, vsauth.apps_directory(), child_environment()))
             return
         expected = {"name", "days", "passphrase"} if route == "add" else {"mode", "passphrase"} if widens else {"mode"}
         with_lookups = payload.get("with_lookups", False) if route == "switch" and widens else False

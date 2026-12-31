@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 import test_panel_agent_changes as base
+from common import lifecycle_lock
 
 panel = base.panel
 mcp = panel.agent_mcp
@@ -47,6 +48,19 @@ sys.exit(reply.get("exit", {}).get(verb, 0))
 """ % (sys.executable, STDERR)
 
 
+# mcp_admin.py, which removal runs directly: it records what it was asked and answers from the same script.
+ADMIN_SCRIPT = """import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+reply = json.load(open(os.path.join(here, "ctl.json")))
+with open(os.path.join(here, "admin.log"), "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "store": os.environ.get("AGENT_MCP_DIR"),
+                          "flags": [sys.flags.isolated, sys.flags.dont_write_bytecode]}) + "\\n")
+out = reply.get("revoke")
+sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+sys.exit(reply.get("exit", {}).get("revoke", 0))
+"""
+
+
 class McpCase(base.PanelCase):
     def setUp(self):
         super().setUp()
@@ -58,6 +72,19 @@ class McpCase(base.PanelCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.set_passphrase()
+        self.apps = self.root / "apps"
+        self.apps.mkdir()
+        (self.apps / "clients.json").write_text("{}")
+        helper = self.root / "mcp_admin.py"
+        helper.write_text(ADMIN_SCRIPT)
+        for patcher in (mock.patch.dict(os.environ, {"AGENT_MCP_DIR": str(self.apps)}),
+                        mock.patch.object(mcp, "ADMIN", helper, create=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def removals(self):
+        log = self.root / "admin.log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def ran(self):
         return [c["argv"] for c in (json.loads(line) for line in
@@ -250,11 +277,66 @@ class KeyTests(McpCase):
         self.assertEqual((status, body["message"]), (200, "Removed laptop. Its key no longer works."))
         self.set_ctl(revoke={"ok": True, "revoked": 2})
         self.assertEqual(self.send("revoke", {"all": True})[0], 200)
-        self.assertEqual(self.ran(), [["agent", "client", "revoke", IDENT, "--json"],
-                                      ["agent", "client", "revoke", "--all", "--json"]])
+        self.assertEqual(self.ran(), [], "not through vesselstackctl, which may be holding its lock")
+        self.assertEqual(self.removals(), [{"argv": argv, "store": str(self.apps), "flags": [1, 1]}
+                                           for argv in (["revoke", IDENT, "--json"], ["revoke-all", "--json"])])
         self.set_ctl(revoke="?", exit={"revoke": 1})
         status, body = self.send("revoke", {"all": True})
         self.assertEqual((status, body["error"]), (502, mcp.MAYBE_REMOVED))
+
+
+    def test_what_the_helper_could_not_do_is_said(self):
+        for code, words in (("not_removed", "still works"), ("not_removed_all", "still work")):
+            self.set_ctl(revoke={"ok": False, "code": code, "message": STDERR}, exit={"revoke": 3})
+            status, body = self.send("revoke", {"all": True})
+            self.assertEqual((status, body["reason"]), (503, "refused"), body)
+            self.assertIn(words, body["error"])
+            self.assertIn("Remove all apps", body["error"])
+        self.set_ctl(revoke={"ok": True, "revoked": 0, "marked": True}, exit={"revoke": 0})
+        status, body = self.send("revoke", {"all": True})
+        self.assertEqual(status, 200)
+        for words in ("No key works now", "Remove all apps again"):
+            self.assertIn(words, body["message"])
+
+    def test_a_linked_store_is_not_followed_and_one_never_made_needs_no_helper(self):
+        (self.apps / "clients.json").unlink()
+        self.assertEqual(self.send("revoke", {"all": True})[0], 200)
+        self.assertEqual(self.send("revoke", {"id": IDENT})[0], 404)
+        self.apps.rmdir()
+        self.assertEqual(self.send("revoke", {"all": True})[0], 200)
+        (self.root / "elsewhere").mkdir()
+        self.apps.symlink_to(self.root / "elsewhere")
+        status, body = self.send("revoke", {"all": True})
+        self.assertEqual(status, 409, body)
+        self.assertIn("symbolic link", body["error"])
+        self.assertEqual(self.removals(), [])
+
+
+class LockTests(McpCase):
+    """The real store and the real helper, run as this user instead of root."""
+
+    def test_removal_works_while_another_command_holds_the_lifecycle_lock(self):
+        wrapper = self.root / "real_admin.py"
+        wrapper.write_text("import os, sys\nsys.path.insert(0, %r)\nimport mcp_admin\n"
+                           "d = os.environ['AGENT_MCP_DIR']\n"
+                           "sys.exit(mcp_admin.main(admin=mcp_admin.Admin(d, d, uid=-1)))\n" % str(ROOT / "agent-mcp"))
+        # As the controller: while its lock is held, every change is refused as busy.
+        self.ctl.write_text("#!%s\nimport sys\nsys.exit(75)\n" % sys.executable)
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
+        import mcp_admin
+        import mcp_clients
+        (self.apps / "clients.json").unlink()
+        admin = mcp_admin.Admin(str(self.apps), str(self.apps), uid=-1)
+        (one, first), (_, second) = admin.add("laptop"), admin.add("tablet")
+        reader = mcp_clients.Reader(admin.path, {os.geteuid()})
+        with mock.patch.object(mcp, "ADMIN", wrapper), lifecycle_lock.LifecycleLock(self.root, self.root):
+            status, body = self.send("revoke", {"id": one["id"]})
+            self.assertEqual((status, body.get("message")), (200, "Removed laptop. Its key no longer works."), body)
+            self.assertIsNone(reader.verify(first))
+            self.assertTrue(reader.verify(second))
+            self.assertEqual(self.send("revoke", {"all": True})[0], 200)
+            self.assertIsNone(reader.verify(second))
 
 
 class StateTests(McpCase):
@@ -336,15 +418,6 @@ class StateTests(McpCase):
 class PassphraseChangeTests(McpCase):
     """The route goes through common/vesselstack_auth.py; the helper it runs is replaced here."""
     NEW = "a different fictional passphrase"
-
-    def setUp(self):
-        super().setUp()
-        self.apps = self.root / "apps"
-        self.apps.mkdir()
-        (self.apps / "clients.json").write_text("{}")
-        env = mock.patch.dict(os.environ, {"AGENT_MCP_DIR": str(self.apps)})
-        env.start()
-        self.addCleanup(env.stop)
 
     def change(self, works=True):
         with mock.patch.object(panel.vsauth, "_remove_apps", return_value=works) as remove:

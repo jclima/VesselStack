@@ -84,14 +84,14 @@ try:
     status, value = call("POST", "/api/agent/mcp/revoke", {"id": "ffffffff"})
     check(status == 404, status, value)
 
-    # The lifecycle lock: status needs none; a change while it is held is exit 75, "busy".
+    # The lifecycle lock: status needs none, nor does removing an app.  Another change while it is held is exit 75.
     holder = subprocess.Popen([sys.executable, "-I", ROOT + "/common/lifecycle_lock.py", "run", "--root", ROOT,
                                "--system-root", "", "--", "sleep", "30"], start_new_session=True)
     try:
         time.sleep(1)
         check(state()["mode"] == "read")
         status, value = call("POST", "/api/agent/mcp/revoke", {"all": True})
-        check(status == 503 and "busy" in value["error"], status, value)
+        check(status == 200 and "No key works" in value["message"], status, value)
         job = switch("off")
         check(not job["ok"] and "busy" in job["message"], job)
         done = subprocess.run([CTL, "agent", "client", "revoke", "--all", "--json"], capture_output=True)

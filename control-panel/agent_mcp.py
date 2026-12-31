@@ -1,18 +1,23 @@
 """The Control Panel side of "Your own AI app" (the local MCP adapter).
 
-`vesselstackctl` does the work; this module only runs it with an argument list, keeps the fields the page
-uses and turns codes into sentences.  Nothing here logs or returns a command's error output, and the one
+`vesselstackctl` does the work, except removing an app: that runs agent-mcp/mcp_admin.py directly, so that it
+works while another command holds the lifecycle lock.  This module only runs them with an argument list, keeps
+the fields the page uses and turns codes into sentences.  Nothing here logs or returns a command's error output, and the one
 access key `add` returns is never logged, stored or put in a job.
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
+import sys
 import threading
+from pathlib import Path
 
 LOG = logging.getLogger(__name__)
+ADMIN = Path(__file__).resolve().parents[1] / "agent-mcp" / "mcp_admin.py"
 STATUS_TIMEOUT = 10
 CLIENT_TIMEOUT = 30    # add and remove
 SWITCH_TIMEOUT = 600   # killing a half-done publish would be worse than waiting
@@ -58,7 +63,15 @@ REFUSED = {
                              "VesselStack."),
     "not_root": (503, "The Control Panel is not allowed to do this. Nothing was changed."),
     "usage": (503, OLD),
+    "not_removed": (503, "The list of connected apps could not be written, so that app's key still works. Choose "
+                         "Remove all apps."),
+    "not_removed_all": (503, "The apps could not be removed, so their keys still work. Choose Turn off, free some "
+                             "space on the boat computer, then choose Remove all apps again."),
 }
+ALL_REMOVED = "All apps were removed. No key works now."
+ALL_MARKED = ("No key works now, but the list of connected apps could not be rewritten. Free some space on the boat "
+              "computer, then choose Remove all apps again before you add one.")
+LINKED = "The list of connected apps is behind a symbolic link; it was not followed. Nothing was changed."
 SWITCH_DONE = {"off": "Your own AI app is off. No app can connect.",
                "read": "Your own AI app is on, read only.",
                "propose": "Your own AI app is on and may propose changes."}
@@ -70,10 +83,10 @@ PASSPHRASE_NOT_REVOKED = ("Apps connected under Your own AI app may still be con
                           "sudo vesselstackctl agent client revoke --all")
 
 
-def _run(ctl, args, env, timeout):
+def _run(command, env, timeout):
     """(exit code, stdout, started).  The code is None when the command did not run to an end.  stderr is dropped."""
     try:
-        done = subprocess.run([str(ctl), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        done = subprocess.run([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=timeout, check=False,
                               env=env)
     except subprocess.TimeoutExpired:
@@ -123,7 +136,7 @@ def _unavailable(problem):
 
 
 def status(ctl, env):
-    code, output, _ = _run(ctl, ["agent-mcp", "status", "--json"], env, STATUS_TIMEOUT)
+    code, output, _ = _run([ctl, "agent-mcp", "status", "--json"], env, STATUS_TIMEOUT)
     if code == USAGE_EXIT:
         return _unavailable(OLD)
     value = _json(output)
@@ -170,7 +183,7 @@ def _known_refusal(code, output):
 
 def add(name, days, ctl, env):
     """The only answer that holds a key.  Nothing about it is logged."""
-    code, output, started = _run(ctl, ["agent", "client", "add", name, "--days", str(days), "--json"], env,
+    code, output, started = _run([ctl, "agent", "client", "add", name, "--days", str(days), "--json"], env,
                                  CLIENT_TIMEOUT)
     if not started:
         return _refused(503, UNREADABLE)
@@ -186,14 +199,33 @@ def add(name, days, ctl, env):
     return _refused(502, MAYBE_ADDED, "maybe_added")
 
 
-def revoke(payload, ctl, env):
-    """`{"id": 8 hex}` or `{"all": true}`."""
+def _absent(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def revoke(payload, directory, env):
+    """`{"id": 8 hex}` or `{"all": true}`.  `directory` is the store of connected apps."""
     everything = set(payload) == {"all"} and payload["all"] is True
     ident = payload.get("id")
     if not everything and not (set(payload) == {"id"} and isinstance(ident, str) and CLIENT_ID.fullmatch(ident)):
         return _refused(400, "That request was not accepted. Reload this page and try again.")
-    code, output, started = _run(ctl, ["agent", "client", "revoke", "--all" if everything else ident, "--json"], env,
-                                 CLIENT_TIMEOUT)
+    if os.path.islink(directory):
+        return _refused(409, LINKED)
+    # Nothing was ever added: the answer is known, and the helper needs the store folder.
+    if _absent(os.path.join(directory, "clients.json")):
+        if not everything:
+            return _refused(*REFUSED["not_found"])
+        if _absent(os.path.join(directory, "apps-to-be-removed")):
+            return 200, {"ok": True, "message": ALL_REMOVED}
+    # As common/vesselstack_auth.py _remove_apps.  The helper has its own file lock and atomic writes.
+    command = [sys.executable, "-I", "-B", ADMIN] + (["revoke-all"] if everything else ["revoke", ident]) + ["--json"]
+    code, output, started = _run(command, {**env, "AGENT_MCP_DIR": directory}, CLIENT_TIMEOUT)
     if not started:
         return _refused(503, UNREADABLE)
     refusal = _known_refusal(code, output)
@@ -203,7 +235,7 @@ def revoke(payload, ctl, env):
     if code == 0 and value is not None and value.get("ok") is True:
         row = client(value.get("client"))
         if everything:
-            return 200, {"ok": True, "message": "All apps were removed. No key works now."}
+            return 200, {"ok": True, "message": ALL_MARKED if value.get("marked") else ALL_REMOVED}
         return 200, {"ok": True, "message": "Removed %s. Its key no longer works." % (row["name"] if row else "that app")}
     return _refused(502, MAYBE_REMOVED, "maybe_removed")
 
@@ -254,7 +286,7 @@ def switch(mode, job, ctl, env, with_lookups=False):
             # Changing what an on, boat-computer-only setup may do must not publish it on the tailnet.
             if now["local"] and now["mode"] != "off":
                 args.append("--local")
-        code, _, started = _run(ctl, args, env, SWITCH_TIMEOUT)
+        code, _, started = _run([ctl, *args], env, SWITCH_TIMEOUT)
         if code == 0:
             return True, SWITCH_DONE[mode]
         if code == BUSY_EXIT:
