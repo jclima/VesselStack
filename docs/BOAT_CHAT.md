@@ -782,9 +782,10 @@ taken out, so a boat called “Sol” does not hide “Solar”. If either readi
 a private value, the whole string is replaced with `[withheld]`: that excerpt,
 that chat turn or that reading. In your Boat Chat instructions only the lines
 that hold it are replaced, up to three together. The same happens when escapes
-are nested too deeply to read. The selectors, joiners and keycap marks of emoji,
-and no-break and thin spaces, are not treated as hidden: a number beside such a
-space does not by itself withhold the string. Where an escape or another hidden
+are nested too deeply to read. The selectors, joiners and keycap marks of emoji
+are not treated as hidden. Nor does a number merely beside a no-break or thin
+space withhold the string, but the string is still withheld if a private value or
+position can be read across the space. Where an escape or another hidden
 character is present, no exception applies in the second step: where the first
 step keeps a power reading such as `1,200 W`, that reading or a public four-part
 number after `version` also withholds the string.

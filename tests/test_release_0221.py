@@ -403,6 +403,13 @@ class ReleaseTests(answer_only.Base):
                     self.assertIn(first, clean)
                     self.assertIn(last, clean)
 
+    def test_a_number_after_a_no_break_space_in_a_looked_up_document(self):
+        for text in BESIDE_NUMBERS:
+            with self.subTest(text=text):
+                sent = self.stored(f"ran well. {text}. Oil was changed", "facts", lookups="read")
+                self.assertIn("zebra ran well. ", sent)
+                self.assertIn(". Oil was changed end", sent)
+
     def test_a_zero_width_character_inside_a_number_still_withholds(self):
         seed = self.seeded()
         text = f"fix {POSITION[0]}\u200b, -123.4\u200b5678 ok"
