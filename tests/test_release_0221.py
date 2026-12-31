@@ -49,6 +49,9 @@ GONE = [
     ("cam-1234-" + "-".join(("10", "0", "0", "5")), ("-".join(("10", "0", "0", "5")),)),
     ("cam-2024-" + "-".join(("10", "0", "0", "5")), ("-".join(("10", "0", "0", "5")),)),
     ("cam_" + LOCAL, (LOCAL,)),
+    # Degrees, minutes and seconds separated by spaces only.
+    (" ".join(("41", "07", "24.4", "N", "71", "27", "24.4", "W")), ("07 24.4", "27 24.4")),
+    (" ".join(("N41", "07", "24.4", "W71", "27", "24.4")), ("07 24.4", "27 24.4")),
 ]
 SAME = [
     "range 10-12 W", "10-12.5 W today", "wind W 10-15 kn", "N 12-15 kts by evening", "every 3-5 s, 10-15 W",
@@ -78,6 +81,44 @@ WRAPPED = [
 ]
 
 
+# No-break and thin spaces are ordinary typography: (text, what must still arrive).
+TYPOGRAPHY = [
+    ("Peak\u00a0power 1,250 W", ("Peak", "power 1,250 W")),
+    ("Rated output 1,250 W at 25 \u00b0C.\u00a0 See table 3.", ("Rated output 1,250 W", "See table 3.")),
+    ("Solar peaked at 1,250\u202fW, about 45\u202fmin after noon.", ("Solar peaked at 1,250\u202fW", "after noon.")),
+]
+POSITION = ("48." + "12345", "123." + "45678")
+BESIDE_TYPOGRAPHY = [
+    ("ask\u00a0Example\u00a0Aria\u00a0today", ("Example", "Aria")),
+    ("MMSI\u202f" + MMSI + "\u202fnoted", (MMSI,)),
+    ("call\u2009" + CALL + "\u2009now", (CALL,)),
+    ("fix\u00a0" + POSITION[0] + ",\u00a0-" + POSITION[1] + "\u00a0ok", POSITION),
+    ("server\u00a0" + LOCAL.replace("_", ".") + "\u00a0ok", (LOCAL.replace("_", "."),)),
+]
+# A decimal reading that looks like watts is a longitude, the boat's own or not.
+OWN_LAT, OWN_LON, OTHER_LON = "47." + "98765", "122." + "98765", "171." + "45678"
+DECIMAL_W = [
+    ("mark wp 3," + OWN_LON + " W please", (OWN_LON,)),
+    ("csv 3," + OTHER_LON + " W ok", (OTHER_LON,)),
+    ("csv 1," + OWN_LON + " W, " + OWN_LAT, (OWN_LON, OWN_LAT)),
+]
+OTHER_MMSI = "".join(("998", "877", "665"))
+
+
+def strings_of(sent: str) -> list[str]:
+    found: list[str] = []
+
+    def walk(node):
+        if isinstance(node, str):
+            found.append(node)
+        elif isinstance(node, (dict, list)):
+            for value in node.values() if isinstance(node, dict) else node:
+                walk(value)
+
+    walk(json.JSONDecoder().raw_decode(sent)[0])
+    return found
+
+
 class ReleaseTests(answer_only.Base):
     def setUp(self):
         super().setUp()
@@ -104,6 +145,96 @@ class ReleaseTests(answer_only.Base):
         context = answer_only.context(conversation=[{"role": "user", "content": text}],
                                       local_docs=[{"path": "log.md", "title": "Log", "excerpt": text}])
         return self.ask(provider, json.loads(json.dumps(context)), message=text)
+
+    def one_place(self, where: str, text: str, provider="openai") -> str:
+        """The one hosted string that carries `text`, put in the question, the earlier turn or the document."""
+        context = answer_only.context(
+            conversation=[{"role": "user", "content": text if where == "turn" else "hello there"}],
+            local_docs=[{"path": "log.md", "title": "Log", "excerpt": text}] if where == "document" else [])
+        message = text if where == "question" else "how is the boat?"
+        strings = strings_of(self.ask(provider, json.loads(json.dumps(context)), message=message))
+        everything = "\n".join(strings)
+        if where == "question":
+            asked = [string for string in strings if "\n\nQuestion:\n" in string]
+            self.assertTrue(asked, "no question was sent")
+            return asked[-1].rsplit("\n\nQuestion:\n", 1)[1]
+        key = '"content":' if where == "turn" else '"excerpt":'
+        for string in strings:
+            if key in string:
+                start = string.index(key) + len(key)
+                return json.JSONDecoder().raw_decode(string[start:].lstrip())[0]
+        self.fail(f"no {where} was sent")
+
+    def test_no_break_and_thin_spaces_keep_the_reading(self):
+        seed = self.seeded()
+        for text, kept in TYPOGRAPHY:
+            for path, clean in self.paths(seed, text).items():
+                with self.subTest(text=text, path=path):
+                    for part in kept:
+                        self.assertIn(part, clean)
+            for where in ("question", "turn", "document"):
+                with self.subTest(text=text, where=where):
+                    sent = self.one_place(where, text)
+                    for part in kept:
+                        self.assertIn(part, sent)
+
+    def test_private_values_beside_those_spaces_stay_withheld(self):
+        seed = self.seeded()
+        for text, secrets in BESIDE_TYPOGRAPHY:
+            for path, clean in self.paths(seed, text).items():
+                if path == "first filter" and not text.startswith("fix"):
+                    continue
+                with self.subTest(text=text, path=path):
+                    for secret in secrets:
+                        self.assertNotIn(secret, clean)
+            for where in ("question", "turn", "document"):
+                with self.subTest(text=text, where=where):
+                    sent = self.one_place(where, text)
+                    for secret in secrets:
+                        self.assertNotIn(secret, sent)
+
+    def own_position(self):
+        here = {"latitude": float(OWN_LAT), "longitude": -float(OWN_LON)}
+        self.boat(BOAT_NAME=BOAT, load_boat_facts=lambda: json.loads(json.dumps(FACTS)),
+                  get_signalk_self=lambda: {"name": BOAT, "navigation": {"position": {"value": here}}},
+                  current_ais_context=lambda limit=20: {"targets": []})
+        app._agent_seed_forget()
+        return app._agent_seed()
+
+    def test_decimal_values_before_w_are_not_taken_for_watts(self):
+        for own in (True, False):
+            seed = self.own_position() if own else self.seeded()
+            app._agent_seed_forget()  # the request builder reads the same boat as `seed`
+            self.assertEqual(own, bool(app._agent_seed()["coordinates"]))
+            for text, secrets in DECIMAL_W:
+                for path, clean in self.paths(seed, text).items():
+                    with self.subTest(own=own, text=text, path=path):
+                        for secret in secrets:
+                            self.assertNotIn(secret, clean)
+                for where in ("question", "turn", "document"):
+                    with self.subTest(own=own, text=text, where=where):
+                        sent = self.one_place(where, text)
+                        for secret in secrets:
+                            self.assertNotIn(secret, sent)
+            for path, clean in self.paths(seed, "Solar 1,234.5 W").items():
+                with self.subTest(own=own, path=path):
+                    self.assertEqual("Solar 1,234.5 W", clean)
+
+    def test_another_vessels_number_after_a_sign_is_withheld(self):
+        self.boat(BOAT_NAME=BOAT, load_boat_facts=lambda: json.loads(json.dumps(FACTS)),
+                  get_signalk_self=lambda: {"name": BOAT, "mmsi": MMSI},
+                  current_ais_context=lambda limit=20: {"targets": [{"name": "FERRY ONE", "mmsi": OTHER_MMSI}]})
+        app._agent_seed_forget()
+        seed = app._agent_seed()
+        for sign in ("n\u00ba", "n\u00aa", "\u2116", "m\u00b2 ", "\u00b2", "\u00e9", "\u00f1"):
+            text = "call " + sign + OTHER_MMSI + " now"
+            for path, clean in self.paths(seed, text).items():
+                if path != "first filter":
+                    with self.subTest(sign=sign, path=path):
+                        self.assertNotIn(OTHER_MMSI, clean)
+            for where in ("question", "turn", "document"):
+                with self.subTest(sign=sign, where=where):
+                    self.assertNotIn(OTHER_MMSI, self.one_place(where, text))
 
     def test_values_go_on_every_path(self):
         seed = self.seeded()

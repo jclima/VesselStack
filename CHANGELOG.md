@@ -79,6 +79,12 @@ board.
 - Short lists such as `[1,2.5]` or `1,2,3` are withheld, as 0.22.0 did. In free
   text `12,345 W` is withheld as a possible longitude; `1,200 W` stays, and so
   does a lookup reading that carries its unit in a field of its own.
+- A no-break or thin space is not counted as a hidden character by itself; one
+  beside `v` or `version` can still withhold or redact a version number.
+  Decimals before `W` are no longer exempt as power, so a reading such as
+  `1,150.5 W` can be withheld as a position. Another vessel's MMSI written after
+  a sign such as `nº`, and degrees, minutes and seconds separated by spaces, are
+  withheld.
 - IP and MAC addresses and `*.ts.net` names are removed from all text a hosted
   service gets. Twelve hex digits with both a letter and a digit count as a MAC
   address, so a commit ID or serial number of that shape is removed too. Four

@@ -407,8 +407,8 @@ def position_row(row: dict[str, Any]) -> bool:
 
 # Degrees and decimal minutes with no degree mark: "12 20.7 N 45 40.7 W".
 COORD_DEGREE_MINUTE_RE = re.compile(
-    r"(?i)(?<![\w.])(?:\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[NS][\s,;/]*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[EW]|"
-    r"[NS]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?)(?!\w|\.\d)")
+    r"(?i)(?<![\w.])(?:\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?\s*[NS][\s,;/]*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?\s*[EW]|"
+    r"[NS]\s*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?)(?!\w|\.\d)")
 
 
 # One hosted-text filter, in two steps.  Step 1 matches the whole text as it stands and replaces what it
@@ -531,7 +531,10 @@ def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None, bool, bool
         decoded = "".join(char for index, char in enumerate(decoded) if index not in emoji)
     unseen = [_view_unseen(char, decoded[index - 1:index], decoded[index + 1:index + 5])
               for index, char in enumerate(decoded)]
-    hidden = any(unseen) or escaped and decoded != unicodedata.normalize("NFC", text)
+    changed = escaped and decoded != unicodedata.normalize("NFC", text)
+    hidden = any(unseen) or changed
+    # No-break and thin spaces are ordinary typography: their copies are read, but keep the exemptions.
+    strict = changed or any(gone and char not in "\u00a0\u202f\u2009" for char, gone in zip(decoded, unseen))
     forms: list[tuple[str, frozenset[int] | None, bool, bool]] = []
     if hidden or emoji:
         kept: list[str] = []
@@ -549,10 +552,10 @@ def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None, bool, bool
         if unicodedata.normalize("NFC", removed) != removed:  # positions would move: treat every one as a seam
             removed = unicodedata.normalize("NFC", removed)
             seams = set(range(len(removed) + 1))
-        forms = [(removed, frozenset(seams), hidden, False)]
+        forms = [(removed, frozenset(seams), strict, False)]
         if hidden:
             decoded = "".join(" " if gone else char for char, gone in zip(decoded, unseen))
-            forms.append((decoded, None, True, False))
+            forms.append((decoded, None, strict, False))
     spelt = "".join(map(_view_fold, decoded))
     if len(spelt) != len(decoded):  # "STRASSE" for a name with a sharp s, or a ligature
         forms.append((spelt, None, True, True))
@@ -698,7 +701,7 @@ def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
 
 # "1,250 W" is power, though it also reads as a westward longitude.  From 10,000 up it is read as a longitude,
 # as 0.22.0 read "37,123 W" in free text.
-_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3}(?:\.\d+)?)[ \u00a0\u202f\u2009]?W")
+_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3})[ \u00a0\u202f\u2009]?W")
 
 
 def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
@@ -9687,6 +9690,9 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
     return text if out == composed else out
 
 
+_AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
+
+
 def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "",
                       guard: Callable[[Callable[[str], str], str], str] = _agent_guard) -> str:
     """Free text (a question, a digest, a result string) with seeded position and identity removed.
@@ -9704,6 +9710,10 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
         if numbers is None:  # once for the answer: a busy harbour has hundreds
             numbers = seed["_vessel_mmsi_patterns"] = [_agent_digits_pattern(n) for n in seed.get("vessel_mmsis") or ()]
         part = _agent_replace(part, numbers)
+        others = seed.get("vessel_mmsis")
+        if others:  # on the text as written too: folded, the sign in "nº998877665" is a letter
+            part = _agent_sub(_AGENT_MMSI_DIGITS_RE,
+                              lambda m: "[withheld]" if re.sub(r"\D", "", m[0]) in others else m[0], part)
         if not share_identity:
             patterns = seed.get("_identity_patterns")
             if patterns is None:

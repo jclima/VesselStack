@@ -234,6 +234,12 @@ service was contacted in testing. **Rolling back brings the problem back.**
   withheld as a possible longitude. A number range written against or after a
   direction letter, such as `10-12W` or `N 10-15`, reads as half a position;
   `10-12 W` and `W 10-15 kn` stay.
+- **Spaces and numbers.** A no-break or thin space is not counted as a hidden
+  character by itself; one beside `v` or `version` can still withhold or redact
+  a version number. Decimals before `W` are no longer exempt as power, so a
+  reading such as `1,150.5 W` can be withheld as a position. Another vessel's
+  MMSI written after a sign such as `nº` is withheld, and so are degrees,
+  minutes and seconds separated by spaces.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
@@ -256,7 +262,7 @@ service was contacted in testing. **Rolling back brings the problem back.**
   `python3 tests/test_agent_view_privacy.py`,
   `python3 tests/test_position_formats.py` (its positions are made up and marked
   for the public-tree check), `python3 tests/test_privacy_differential.py`,
-  `python3 tests/test_release_blockers.py` and
+  `python3 tests/test_release_blockers.py`, `python3 tests/test_release_0221.py` and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 
