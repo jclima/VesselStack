@@ -3905,6 +3905,56 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(text('#am-warning'), /A key may exist/);
     fetchImpl = answering; ui.state.token = 'example';
 
+    // Unknown state: Turn off and Remove all apps are shown and can be used.
+    const section = html.slice(html.indexOf('id="am-title"'), html.indexOf('id="am-form"'));
+    assert.match(section, /<div id="am-controls">/);
+    assert.match(section, /<button type="button" id="am-off" aria-pressed="false">Turn off<\/button>/);
+    assert.match(section, /<button type="button" id="am-remove-all" class="danger">Remove all apps<\/button>/);
+    assert.ok(section.indexOf('id="am-off"') < section.indexOf('id="am-remove-all"'), 'keyboard order');
+    const usable = (why) => {
+      for (const id of ['#am-off', '#am-remove-all', '#am-remove-yes']) {
+        assert.equal(Boolean(node(id).hidden), false, `${why}: ${id} is shown`);
+        assert.equal(Boolean(node(id).disabled), false, `${why}: ${id} can be used`);
+      }
+      assert.equal(Boolean(node('#am-controls').hidden), false, why);
+      for (const mode of ['off', 'read', 'propose']) assert.equal(node(`#am-${mode}`).attrs['aria-pressed'], 'false', why);
+    };
+    const answered = fetchImpl;
+    const failing = (error) => async (path, options) => { if (path === '/api/agent/mcp') throw error; return answered(path, options); };
+    await show({ mode: 'off', clients: [], secure: false });  // hides Remove all and disables both
+    ui.resetOwnAi();
+    let answer;
+    fetchImpl = async (path, options) => (path === '/api/agent/mcp' ? new Promise((resolve) => { answer = resolve; }) : answered(path, options));
+    const first = ui.loadOwnAi();
+    usable('first request not answered yet');
+    for (const id of ['#am-read', '#am-propose', '#am-switch-pass-row']) assert.equal(node(id).hidden, true);
+    answer({ ok: false, status: 500, json: async () => ({ error: 'x' }) });
+    await first;
+    usable('first request failed');
+    for (const error of [new TypeError('Failed to fetch'), Object.assign(new Error('timed out'), { name: 'AbortError' })]) {
+      ui.resetOwnAi();
+      fetchImpl = failing(error);
+      await ui.loadOwnAi();
+      usable(error.name);
+      assert.match(text('#am-state'), /could not be checked/);
+    }
+    fetchImpl = answered;
+    await show({ available: false, problem: 'Update VesselStack.', mode: null, clients: null, address: null });
+    usable('the state could not be read');
+    assert.equal(node('#am-read').hidden, true);
+    await show({ clients: [], job: { number: 9, mode: 'read', running: true, ok: null, message: '' } });
+    assert.equal(node('#am-read').hidden, false);
+    assert.equal(node('#am-remove-all').hidden, true);
+    fetchImpl = failing(new TypeError('Failed to fetch'));
+    await ui.loadOwnAi();
+    usable('a later request failed');
+    fetchImpl = answered;
+    reply = async () => ok({ ok: true, message: 'Done.' });
+    const count = posts.length;
+    await ui.ownSwitch('off');
+    await ui.ownRevoke({ all: true });
+    assert.deepEqual(posts.slice(count).map((post) => post.body), [{ mode: 'off' }, { all: true }]);
+
     // Boat lookups: a separate box, unticked, only while lookups are too low.
     ui.resetOwnAi();
     reply = async () => ok({ ok: true, message: 'Changing Your own AI app.', job: 4 });

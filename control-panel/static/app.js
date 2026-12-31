@@ -4977,7 +4977,7 @@ async function switchAgentChanges(action) {
 // The key is shown once. It lives only in the text of #am-key: never in state, storage or an address,
 // and it is cleared on leaving the page. Everything from the boat goes in through textContent.
 const OWN_MAYBE = "It is not known whether the app was added. A key may exist that you have not seen. Check the list below and remove any app you do not recognise, then add it again.";
-const freshOwn = () => ({ data: null, timer: 0, on: false, ticket: 0, visit: 0, busy: false, rows: "", job: 0, shown: "" });
+const freshOwn = () => ({ data: null, timer: 0, on: false, ticket: 0, visit: 0, busy: false, rows: "", job: 0, shown: "", stale: false });
 state.own = freshOwn();
 
 const ownSay = (message) => { $("#am-status").textContent = message; };
@@ -4994,15 +4994,22 @@ async function loadOwnAi() {
   const own = state.own;
   own.on = true;
   const ticket = ++own.ticket;
+  if (ownUnknown()) ownSync();
   try {
     const data = await api("/api/agent/mcp", { timeout: 20000 });
     if (own !== state.own || ticket !== own.ticket) return;
     own.data = data;
+    own.stale = false;
     renderOwnAi();
   } catch (error) {
     if (own !== state.own || ticket !== own.ticket) return;
     if (error.status === 401) { requireReauth("Your session ended."); return; }
     $("#am-state").textContent = `Your own AI app could not be checked. ${error.message}`;
+    own.stale = true;
+    // What was shown may be out of date, so the two ways to end access are offered whatever it said.
+    $("#am-remove-all").hidden = false;
+    ["off", "read", "propose"].forEach((mode) => $(`#am-${mode}`).setAttribute("aria-pressed", "false"));
+    ownSync();
   }
   if (own === state.own && own.on) own.timer = setTimeout(loadOwnAi, own.data?.job?.running ? 3000 : 30000);
 }
@@ -5047,11 +5054,12 @@ function renderOwnAi() {
   else if (!data.passphrase_set) locked = `Set a ${ownWord()} in Settings, under Sign-in, to turn this on or add an app.`;
   $("#am-locked").hidden = !locked;
   $("#am-locked").textContent = locked;
-  $("#am-controls").hidden = !data.available;
+  $("#am-read").hidden = !data.available;
+  $("#am-propose").hidden = !data.available;
   const tooLow = data.available && !locked && (data.lookups === "off" || data.lookups === "read");
   $("#am-with-lookups-row").hidden = !tooLow;
   if (!tooLow) $("#am-with-lookups").checked = false;
-  $("#am-switch-pass-row").hidden = Boolean(locked);
+  $("#am-switch-pass-row").hidden = Boolean(locked) || !data.available;
   $("#am-switch-pass-label").textContent = `${easy() ? "Boat code" : "Control Panel passphrase"}, to turn on or change access`;
   $("#am-pass-label").textContent = easy() ? "Boat code" : "Control Panel passphrase";
   ["off", "read", "propose"].forEach((mode) => $(`#am-${mode}`).setAttribute("aria-pressed", String(data.mode === mode)));
@@ -5075,13 +5083,17 @@ function renderOwnAi() {
   ownSync();
 }
 
+// Not answered yet, not answered this time, or an answer that could not say.
+const ownUnknown = () => state.own.stale || !state.own.data?.available;
+
 function ownSync() {
   const data = state.own.data;
-  const busy = state.own.busy || Boolean(data?.job?.running);
-  const mayRemove = Boolean(data?.secure) && !state.own.busy;  // removing an app does not wait for a switch
+  // While the state is unknown only the boat's own refusal disables; an old "running" job does not.
+  const busy = state.own.busy || (!ownUnknown() && Boolean(data.job?.running));
+  const mayRemove = data?.secure !== false && !state.own.busy;  // removing an app does not wait for a switch
   const maySwitch = Boolean(data?.secure) && !busy;
   const mayAdd = maySwitch && Boolean(data?.allow_secure && data?.passphrase_set);
-  $("#am-off").disabled = !maySwitch;
+  $("#am-off").disabled = ownUnknown() ? !mayRemove : !maySwitch;
   $("#am-read").disabled = !mayAdd || !data?.available;
   $("#am-propose").disabled = !mayAdd || !data?.available;
   $("#am-add").disabled = !mayAdd;
@@ -5221,7 +5233,10 @@ function resetOwnAi() {
   ownSay("");
   ownWarn("");
   $("#am-state").textContent = "Checking.";
-  ["#am-address", "#am-problem", "#am-lookups", "#am-locked", "#am-controls", "#am-form"].forEach((id) => { $(id).hidden = true; });
+  ["#am-address", "#am-problem", "#am-lookups", "#am-locked", "#am-with-lookups-row", "#am-switch-pass-row", "#am-read", "#am-propose", "#am-form"].forEach((id) => { $(id).hidden = true; });
+  $("#am-remove-all").hidden = false;
+  ["off", "read", "propose"].forEach((mode) => $(`#am-${mode}`).setAttribute("aria-pressed", "false"));
+  ownSync();
 }
 
 $("#am-form").onsubmit = ownAdd;

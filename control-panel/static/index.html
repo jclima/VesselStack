@@ -437,23 +437,23 @@
           <p id="am-problem" class="ac-problem" hidden></p>
           <p id="am-lookups" class="app-alert" hidden></p>
           <p id="am-locked" class="app-alert" hidden></p>
-          <div id="am-controls" hidden>
+          <div id="am-controls">
             <label id="am-with-lookups-row" hidden><input id="am-with-lookups" type="checkbox"> Also turn on Boat lookups (needed for connected apps)</label>
-            <div class="field" id="am-switch-pass-row">
+            <div class="field" id="am-switch-pass-row" hidden>
               <label id="am-switch-pass-label" for="am-switch-pass">Control Panel passphrase, to turn on or change access</label>
               <input id="am-switch-pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
             </div>
             <div class="row am-modes" role="group" aria-label="What connected apps may do">
               <button type="button" id="am-off" aria-pressed="false">Turn off</button>
-              <button type="button" id="am-read" aria-pressed="false">Read only</button>
-              <button type="button" id="am-propose" aria-pressed="false">Let apps propose changes</button>
+              <button type="button" id="am-read" aria-pressed="false" hidden>Read only</button>
+              <button type="button" id="am-propose" aria-pressed="false" hidden>Let apps propose changes</button>
             </div>
           </div>
           <p id="am-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
           <h3>Connected apps</h3>
           <p id="am-empty" class="small muted" hidden>No app is connected.</p>
           <ul id="am-list" class="device-list"></ul>
-          <div class="row"><button type="button" id="am-remove-all" class="danger" hidden>Remove all apps</button></div>
+          <div class="row"><button type="button" id="am-remove-all" class="danger">Remove all apps</button></div>
           <div id="am-remove-confirm" hidden>
             <p class="warn-text">Every app stops working at once.</p>
             <div class="row"><button type="button" id="am-remove-yes" class="danger">Yes, remove all</button><button type="button" id="am-remove-no">Keep them</button></div>
