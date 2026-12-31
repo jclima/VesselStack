@@ -279,20 +279,38 @@ _NMEA_LON = rf"(?:\d{{1,3}}[0-5]\d\.\d+{_NMEA_GAP}[EW](?![a-z])|(?<![a-z])[EW]{_
 # Degrees, minutes and perhaps seconds joined by hyphens, as in "48-07.4N".
 _DASHED = r"\d{1,3}-[0-5]\d(?:-[0-5]\d)?(?:[.,]\d+)?['\u2032\u2033\"]{0,2}"
 _DASHED_FINE = r"-[0-5]\d(?:[.,]\d+|-[0-5]\d(?:[.,]\d+)?)['\u2032\u2033\"]{0,2}"  # after the degrees
+# With a comma between or the hemisphere first, and joined by hyphens: capitals only, as "12.5 s" is a time.
+_BETWEEN = r"\s{0,3}[,;/]?\s{0,3}"
+# Both halves joined by hyphens.  Looked for before any lone half, so that one half is never taken alone.
+_DASHED_PAIRS = "|".join(
+    form for one, other in (("(?-i:[NS])", "(?-i:[EW])"), ("(?-i:[EW])", "(?-i:[NS])")) for form in (
+        rf"(?<![\w.-]){_DASHED}\s{{0,3}}{one}{_BETWEEN}{_DASHED}\s{{0,3}}{other}(?![A-Za-z])",
+        rf"(?<![A-Za-z]){one}\s{{0,3}}{_DASHED}{_BETWEEN}{other}\s{{0,3}}{_DASHED}(?!\w)"))
 COORD_SOURCE_RE = re.compile(
-    rf"(?i)(?<![\d.])(?:{_NMEA_LAT}[\s,]*{_NMEA_LON}|{_NMEA_LON}[\s,]*{_NMEA_LAT})(?!\d)"
+    rf"(?i)(?<![\d.])(?:{_NMEA_LAT}[\s,;/]*{_NMEA_LON}|{_NMEA_LON}[\s,;/]*{_NMEA_LAT})(?!\d)"
+    rf"|{_DASHED_PAIRS}"
+    # A lone NMEA half with three or more minute decimals: either case, two or three digits of degrees.
+    rf"|(?<![\d.])\d{{2,3}}[0-5]\d\.\d{{3,}}{_NMEA_GAP}[NSEW](?![A-Za-z])"
+    rf"|(?<![A-Za-z'\u2019])[NSEW]{_NMEA_GAP}\d{{2,3}}[0-5]\d\.\d{{3,}}(?!\d|\.\d)"
     # A lone NMEA half: ddmm with N or S, dddmm with E or W, in capitals, so that "1234.5 W" stays power.
     rf"|(?<![\d.])(?-i:\d{{2}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[NS]|\d{{3}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[EW])(?![A-Za-z])"
     # One half joined by hyphens with decimals or seconds, hemisphere after or before.  As with NMEA, two
     # digits of degrees with N or S and three with E or W, so that "10-12.5 W" stays a power range.
     rf"|(?<![\w.-])(?:\d{{2}}{_DASHED_FINE}\s{{0,3}}(?-i:[NS])|\d{{3}}{_DASHED_FINE}\s{{0,3}}(?-i:[EW]))(?![A-Za-z])"
     rf"|(?<![A-Za-z])(?:(?-i:[NS])\s{{0,3}}\d{{2}}{_DASHED_FINE}|(?-i:[EW])\s{{0,3}}\d{{3}}{_DASHED_FINE})(?![\w-])"
+    # Any other lone half joined by hyphens: with seconds, joined to its hemisphere, or hemisphere first.
+    # Only "10-12 W" and "10-12.5 W", a range of power, stay; so does a wind such as "W 10-15 kn".
+    rf"|(?<![\w.-])(?:\d{{1,3}}-[0-5]\d-[0-5]\d(?:[.,]\d+)?['\u2032\u2033\"]{{0,2}}\s{{0,3}}|{_DASHED})(?-i:[NSEW])(?![A-Za-z])"
+    rf"|(?<![A-Za-z'\u2019])(?-i:[NSEW])(?!\s{{1,3}}\d{{1,3}}-\d\d\s{{0,3}}(?:kn|kts?|knots|mph|m/s)\b)\s{{0,3}}{_DASHED}(?![\w-])"
     r"|(?<=cp=)[-+]?\d{1,3}\.\d+(?:~|%7E)[-+]?\d{1,3}\.\d+"  # a Bing map link
     r"|![1-4]d-?\d{1,3}\.\d+|(?<=#map=)\d{1,2}/-?\d{1,2}\.\d+/-?\d{1,3}\.\d+"
     r"""|\b(?:maidenhead|grid\s*(?:square|locator)|locator|qth)\b[\s:=#"']*(?:is\s+)?[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?\b"""
 )
 # Once one half of a position is gone, the number beside it is the other half.
 _PARTNER_VALUE = (
+    # A half joined by hyphens: with a hemisphere on either side, or with decimals or seconds.
+    rf"(?<![\w.-])(?:(?-i:[NSEW])\s{{0,3}}{_DASHED}(?![\w-])|{_DASHED}\s{{0,3}}(?-i:[NSEW])(?![A-Za-z])"
+    rf"|\d{{1,3}}{_DASHED_FINE}(?![\w-]))|"
     r"(?:\b[NSEW]\s*)?(?<![\w.,])(?:[-+]\d{1,3}[.,]\d+|\d{1,3}[.,]\d{2,}|\d{1,3}[.,]\d+(?=\s*[\u00b0\u00ba\u02da]?\s*[NSEW]\b))"
     r"(?![\w]|[.,]\d)(?!\s*(?:%|(?:\u00b0[CF]|[kM]?(?:V|A|W|Wh|Ah|Hz|Pa)|hPa|m|ft|km|nm|kn|kts?|mph|rpm|h|s|L|l|gal|psi|bar)\b)"
     r"(?<![NSEW]))(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"
@@ -325,14 +343,11 @@ COORD_DIRECTION_RE = re.compile(
 )
 # Paired axes and marked pairs are explicit, even at low precision.
 _AXIS = rf"(?:{_MARKED}|{_DEGREES}[.,]\d+)\s*"
-# With a comma between or the hemisphere first, and joined by hyphens: capitals only, as "12.5 s" is a time.
-_BETWEEN = r"\s{0,3}[,;/]?\s{0,3}"
+# With a comma between or the hemisphere first: capitals only, as "12.5 s" is a time.
 _DIRECTED_EITHER_ORDER = "|".join(
     form for one, other in (("(?-i:[NS])", "(?-i:[EW])"), ("(?-i:[EW])", "(?-i:[NS])")) for form in (
         rf"{_AXIS}{one}{_BETWEEN}{_AXIS}{other}(?![A-Za-z])",
-        rf"{one}\s{{0,3}}{_AXIS}{_BETWEEN}{other}\s{{0,3}}{_AXIS}(?!\w)",
-        rf"{_DASHED}\s{{0,3}}{one}{_BETWEEN}{_DASHED}\s{{0,3}}{other}(?![A-Za-z])",
-        rf"{one}\s{{0,3}}{_DASHED}{_BETWEEN}{other}\s{{0,3}}{_DASHED}(?!\w)"))
+        rf"{one}\s{{0,3}}{_AXIS}{_BETWEEN}{other}\s{{0,3}}{_AXIS}(?!\w)"))
 COORD_DIRECTED_PAIR_RE = re.compile(
     rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w)|" + _DIRECTED_EITHER_ORDER + "|"
     rf"{_PRECISE}\s*[°º˚]\s*[,;/]\s*{_PRECISE}\s*[°º˚])", re.I)
@@ -416,13 +431,14 @@ _EMOJI_JOINER_RE = re.compile("[\ufe0e\ufe0f\u200d]+")
 # What a selector or joiner may follow in an emoji: the pictures, which start at the arrows, skin tones and the
 # few listed here.  Not every symbol: the degree sign is one, and a selector after it has to count as hidden.
 _EMOJI_BASES = "\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194\u2195\u2196\u2197\u2198\u2199\u21a9\u21aa\u2934\u2935\u3030\u303d"
-# One keycap standing alone.  Beside digits or in a row, keycaps spell a number and count as hidden.
-_EMOJI_KEYCAP_RE = re.compile("(?<![0-9.,\u20e3])([0-9#*])\ufe0f\u20e3(?![0-9.,])")
+_EMOJI_KEYCAP_RE = re.compile("(?<=[0-9#*])\ufe0f\u20e3")
 # Set while the copy without hidden characters is read: the places where one was taken out, which may have
 # glued a value to the word before or after it.
 _SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
 # Set while any copy of step 2 is read: no exemption (power, version number, short list) applies to a copy.
 _COPY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_copy_match", default=False)
+# Set while the spelt-out copy is read: only names are looked for there.
+_NAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_names_only", default=False)
 # One real line break or tab inside a value.
 _BREAK = r"(?:\r\n|[\t\r\n])"
 # A number with one real line break or tab in it; looked for at every place one could start.
@@ -480,22 +496,23 @@ def _view_fold(char: str) -> str:
     return decomposed[0] if decomposed[0].isascii() else char
 
 
-def _view_emoji(text: str) -> str:
-    """The text without the selectors and joiners of emoji."""
-    def keep(match: re.Match[str]) -> str:
-        before = text[match.start() - 1:match.start()]
-        emoji = before and (before in _EMOJI_BASES or "\U0001f3fb" <= before <= "\U0001f3ff"
-                            or before >= "\u2190" and unicodedata.category(before) == "So")
-        return "" if emoji else match[0]
+def _view_emoji(text: str) -> set[int]:
+    """Where the selectors, joiners and keycap marks of emoji are."""
+    gone = {index for match in _EMOJI_KEYCAP_RE.finditer(text) for index in range(*match.span())}
+    if any(char in text for char in _EMOJI_JOINERS):
+        for match in _EMOJI_JOINER_RE.finditer(text):
+            before = text[match.start() - 1:match.start()]
+            if before and (before in _EMOJI_BASES or "\U0001f3fb" <= before <= "\U0001f3ff"
+                           or before >= "\u2190" and unicodedata.category(before) == "So"):
+                gone.update(range(*match.span()))
+    return gone
 
-    text = _EMOJI_KEYCAP_RE.sub(r"\1", text)
-    return _EMOJI_JOINER_RE.sub(keep, text) if any(char in text for char in _EMOJI_JOINERS) else text
 
+def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None, bool, bool]] | None:
+    """(copy of the text, seams, strict, names only) for step 2; none for ordinary text, None when decoding does not settle.
 
-def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None]] | None:
-    """(copy of the text, seams) for step 2; none for ordinary text, None when decoding does not settle.
-
-    Seams are where hidden characters were taken out of the first copy, and None for the other copies.
+    Seams are where characters were taken out of the first copy, and None for the other copies.  Strict
+    copies take no exemption; the copy of text whose only removals are parts of emoji is not strict.
     """
     if text.isascii() and not _HIDDEN_SUSPECT_RE.search(text):
         return []
@@ -507,27 +524,38 @@ def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None]] | None:
         decoded = new
     else:
         return None
-    decoded = _view_emoji(unicodedata.normalize("NFC", decoded))
+    escaped = decoded != text
+    decoded = unicodedata.normalize("NFC", decoded)
+    emoji = _view_emoji(decoded)
+    if emoji:
+        decoded = "".join(char for index, char in enumerate(decoded) if index not in emoji)
     unseen = [_view_unseen(char, decoded[index - 1:index], decoded[index + 1:index + 5])
               for index, char in enumerate(decoded)]
-    forms: list[tuple[str, frozenset[int] | None]] = []
-    if any(unseen) or decoded != _view_emoji(unicodedata.normalize("NFC", text)):
+    hidden = any(unseen) or escaped and decoded != unicodedata.normalize("NFC", text)
+    forms: list[tuple[str, frozenset[int] | None, bool, bool]] = []
+    if hidden or emoji:
         kept: list[str] = []
+        # Where an emoji part was, counted in the text without it, then where anything else was taken out.
+        marks = {index - count for count, index in enumerate(sorted(emoji))}
         seams = set()
-        for char, gone in zip(decoded, unseen):
-            if gone:
+        for index, (char, gone) in enumerate(zip(decoded, unseen)):
+            if gone or index in marks:
                 seams.add(len(kept))
-            else:
+            if not gone:
                 kept.append(char)
+        if len(decoded) in marks:
+            seams.add(len(kept))
         removed = "".join(kept)
         if unicodedata.normalize("NFC", removed) != removed:  # positions would move: treat every one as a seam
             removed = unicodedata.normalize("NFC", removed)
             seams = set(range(len(removed) + 1))
-        decoded = "".join(" " if gone else char for char, gone in zip(decoded, unseen))
-        forms = [(removed, frozenset(seams)), (decoded, None)]
+        forms = [(removed, frozenset(seams), hidden, False)]
+        if hidden:
+            decoded = "".join(" " if gone else char for char, gone in zip(decoded, unseen))
+            forms.append((decoded, None, True, False))
     spelt = "".join(map(_view_fold, decoded))
     if len(spelt) != len(decoded):  # "STRASSE" for a name with a sharp s, or a ligature
-        forms.append((spelt, None))
+        forms.append((spelt, None, True, True))
     return forms
 
 
@@ -553,38 +581,68 @@ def _agent_hides(plain: Callable[[str], str], text: str) -> bool:
     forms = _agent_forms(text)
     if forms is None:
         return True
-    for form, seams in forms:
-        token, copy = _SEAMS.set(seams), _COPY.set(True)
+    for form, seams, strict, names in forms:
+        token, copy, only = _SEAMS.set(seams), _COPY.set(strict), _NAMES_ONLY.set(names)
         try:
-            if plain(form) != form or seams is not None and _HIDDEN_GLUED_RE.search(form):
+            if plain(form) != form or seams is not None and not names and _HIDDEN_GLUED_RE.search(form):
                 return True
         finally:
             _SEAMS.reset(token)
             _COPY.reset(copy)
+            _NAMES_ONLY.reset(only)
+    return False
+
+
+def _agent_crosses(plain: Callable[[str], str], text: str) -> bool:
+    """True when "plain" finds something in lines read together that it does not find in them one by one."""
+    for form, _seams, _strict, names in _agent_forms(text) or ():
+        copy, only = _COPY.set(True), _NAMES_ONLY.set(names)
+        try:
+            if plain(form) != "\n".join(map(plain, form.split("\n"))):
+                return True
+        finally:
+            _COPY.reset(copy)
+            _NAMES_ONLY.reset(only)
     return False
 
 
 def _agent_guard_lines(plain: Callable[[str], str], text: str) -> str:
     """_agent_guard for instructions, where one line must not blank the rest.
 
-    Step 1 reads the whole text.  Step 2 reads each line, then each two and three lines together, as a
-    value can be wrapped, and withholds only the lines it finds something in.
+    Step 1 reads the whole text.  Step 2 reads each line, and each two and three lines together, as a
+    value can be wrapped.  Everything is read before any line is blanked, so that a line withheld for its
+    own sake does not leave the other half of a wrapped value on the line beside it.
     """
     out = plain(text)
     lines = out.split("\n")
+    before = text.split("\n")
+    read, shown, joined = lines, list(lines), False
+    withheld: set[int] = set()
     if out != text and _hidden_marks(out) != _hidden_marks(text):  # step 1 cut through something hidden
-        before = text.split("\n")
         if len(before) == len(lines):  # keep what step 1 found, and guard only the lines it cut through
-            lines = [new if _hidden_marks(new) == _hidden_marks(old) else _agent_guard(plain, old)
-                     for old, new in zip(before, lines)]
+            read = list(lines)
+            for at, (old, new) in enumerate(zip(before, lines)):
+                if _hidden_marks(new) != _hidden_marks(old):
+                    read[at], shown[at] = old, _agent_guard(plain, old)
         else:  # lines were joined: guard each by itself, then find again what is wrapped
-            lines = plain("\n".join(_agent_guard(plain, line) for line in before)).split("\n")
-    for size in (1, 2, 3):
-        for at in range(len(lines) - size + 1):
-            window = lines[at:at + size]
-            if "[withheld]" not in window and _agent_hides(plain, "\n".join(window)):
-                lines[at:at + size] = ["[withheld]"] * size
-    return "\n".join(lines)
+            read, shown, joined = before, [_agent_guard(plain, line) for line in before], True
+    alone = {at for at, line in enumerate(read) if shown[at] == "[withheld]" or _agent_hides(plain, line)}
+    withheld |= alone
+    pairs: set[int] = set()  # the first line of each two found together; three around one would add a neighbour
+    for size in (2, 3):
+        for at in range(len(read) - size + 1):
+            span = range(at, at + size)
+            if size == 3 and pairs.intersection((at, at + 1)):
+                continue
+            together = "\n".join(read[at:at + size])
+            if (_agent_crosses if alone.intersection(span) else _agent_hides)(plain, together):
+                withheld.update(span)
+                if size == 2:
+                    pairs.add(at)
+    for at in withheld:
+        shown[at] = "[withheld]"
+    result = "\n".join(shown)
+    return plain(result) if joined else result
 
 
 def _agent_pattern(pattern: re.Pattern[str]) -> re.Pattern[str]:
@@ -672,6 +730,8 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
 
 def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: int) -> str:
     """Step 1 of redact_coordinates."""
+    if _NAMES_ONLY.get():
+        return text
     # The pair without "not after a digit and a comma", for a match that starts at a pair's second number.
     one = re.compile(COORD_PAIR_RE.pattern.replace(r"(?<!\d,)", ""), COORD_PAIR_RE.flags)
 
@@ -10160,9 +10220,11 @@ _AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f
 # Twelve hex digits together, as device names end, with the same test; the last part of a UUID is left.
 _AGENT_BARE_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
                                 r"[0-9A-Fa-f]{12}(?![0-9A-Za-z])")
-# A local address written into a name or an id with "_" or "-".  "10" after a year is a month in a file name.
-_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?:(?<!\d{4}[_-])10|172|192|127|169|100)([_-])"
-                                   r"\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
+# A local address written into a name or an id with "_" or "-".  "10" after a year, followed by a day, an hour
+# and a minute, is the month of a date in a file name.
+_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?:10|172|192|127|169|100)([_-])\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
+_AGENT_YEAR_BEFORE_RE = re.compile(r"(?<!\d)(?:19|20)\d\d[_-]\Z")
+_AGENT_OCTOBER_RE = re.compile(r"10[_-](?:0[1-9]|[12]\d|3[01])[_-](?:[01]\d|2[0-3])[_-][0-5]\d")
 _AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
 _AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 _AGENT_DOTTED_TAIL_RE = re.compile(r"\.(\d{1,9})")  # a port, as packet listings write it, or one more section
@@ -10188,7 +10250,7 @@ def _agent_split_addresses(parts: tuple[str, ...], separators: tuple[str, ...], 
     return patterns
 # Four numbers right after one of these are a version, unless they are an address on a local network.
 # A written-out break before the word, "\\tversion", is a boundary too.
-_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:version|v)[ \t:=]{0,8}\Z")
+_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:versi[o\u00f3]n|v)[ \t:=]{0,8}\Z")
 # Private (10, 172.16, 192.168), loopback, link-local and shared carrier-grade NAT ranges, as numbers so that
 # the public-tree check does not take them for a boat's own addresses.
 _AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network((start, prefix)) for start, prefix in (
@@ -10217,6 +10279,8 @@ def _agent_scrub_addresses(text: str) -> str:
 
 def _agent_addresses(text: str) -> str:
     """Step 1 of _agent_scrub_addresses."""
+    if _NAMES_ONLY.get():
+        return text
     def ipv6(match: re.Match[str]) -> str:
         found, tail = match[0], ""
         if found.endswith(":") and not found.endswith("::"):
@@ -10254,8 +10318,13 @@ def _agent_addresses(text: str) -> str:
     text = _agent_sub(_AGENT_MAC_RE, _AGENT_ADDRESS_HIDDEN, text)
     text = _agent_sub(_AGENT_DOTTED_MAC_RE, dotted_mac, text)
     text = _agent_sub(_AGENT_BARE_MAC_RE, dotted_mac, text)
-    text = _agent_sub(_AGENT_JOINED_IPV4_RE, lambda match: _AGENT_ADDRESS_HIDDEN
-                      if _agent_local_address(match[0].replace("_", ".").replace("-", ".")) else match[0], text)
+    def joined(match: re.Match[str]) -> str:
+        if _AGENT_OCTOBER_RE.fullmatch(match[0]) and _AGENT_YEAR_BEFORE_RE.search(
+                match.string[max(0, match.start() - 6):match.start()]):
+            return match[0]
+        return _AGENT_ADDRESS_HIDDEN if _agent_local_address(match[0].replace("_", ".").replace("-", ".")) else match[0]
+
+    text = _agent_sub(_AGENT_JOINED_IPV4_RE, joined, text)
     text = _agent_sub(_AGENT_IPV6_RE, ipv6, text)
     text = _agent_sub(_AGENT_IPV4_RE, ipv4, text)
     # Whole addresses first: a break-tolerant pattern could start at a step number and leave the end behind.

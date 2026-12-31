@@ -6,6 +6,7 @@ All positions are made up.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 
 from test_agent_filter_privacy import answer_only, app, registration
@@ -81,7 +82,8 @@ ORDINARY = ["1,200 W", "Solar 1,200 W and load 9,999 W", "wind 12.5 kn at 247\u0
             "1234.5 W", "1234.5 E", "meter 1234.5 W and 2345.6 E",
             "row 3 14 15\nrow 92 65 35", "1.5 2.5 3.5", "12.5\n13.0\n13.6\n14.1", "engine hours 1234.5",
             "step N 2.5", "label N 2.5 of 7", "ran 12.5 s, 24.1 W", "every 3-5 s, 10-15 W",
-            "Solar 1234.56 W", "1025.50 s", "range 10-12 W", "10-12.5 W", "step 3-12 NW", "Waypoint 3\nfuel 45.5 %", "page 4807.4", "!1d and !2d"]
+            "Solar 1234.56 W", "1025.50 s", "range 10-12 W", "10-12.5 W",
+            "wind W 10-15 kn", "N 12-15 kts by evening", "backup-2024-10-12-13-45.log", "step 3-12 NW", "Waypoint 3\nfuel 45.5 %", "page 4807.4", "!1d and !2d"]
 # Hidden on purpose although it may not be a position: short lists, which 0.22.0 hid too, and from 10,000
 # up "12,345 W", which reads as a longitude.
 OVER_HIDDEN = ["[1,2.5]", "[1,2,3]", "1,2,3", "[1.5,2]", "3,14,15,9", "12,345 W", "Solar 1,200 W and load 12,345 W", "122,345 W"]
@@ -121,6 +123,14 @@ for style, latitude, longitude in HALVES:
     for order, first, second in (("", latitude, longitude), (" reversed", longitude, latitude)):
         for where, between in (("", ", "), (" spaced", " "), (" next line", "\n"), (" comma, next line", ",\r\n")):
             FORMATS.append((style + order + where, first + between + second))
+# The table again with longitudes of one and two degree digits, in every format that writes one.
+_LONGITUDE = re.compile(r"(?<![\d.])123(?=[.,\u00b0\u00ba\u02da-]|27[.,]| 27[. ])")
+SHORTER_SECRETS = ["45678", "45.46", "{d}.46", "{d},456", "{d}.5/", "{d}\u00b027", "{d}\u00ba27", "{d} 27",
+                   "{d}-27", "{d}27."]
+SHORTER = [(f"{name}, {len(d)}-digit longitude", _LONGITUDE.sub(d, text), d)
+           for d in ("7", "75") for name, text in FORMATS if _LONGITUDE.search(text)
+           # "7,456 W" alone is read as power, an accepted limit.
+           if not (d == "7" and name == "three-digit west longitude alone")]
 def message(text):
     return "note: " + text
 
@@ -135,12 +145,25 @@ class FormatTests(registration.Registered):
             seed = app._agent_seed()
             seed = {**seed, "coordinates": set()}  # the formats alone, without the boat's own position
             for name, text in FORMATS:
+                self.assert_gone(name, app._agent_scrub_text(text, seed, False, guard=app._agent_guard_lines))
                 self.assert_gone(name, app._agent_scrub_text(message(text), seed, False))
                 self.assert_gone(name, app.redact_coordinates(text))
                 self.assert_gone(name, app._hosted_doc_text(message(text), seed, False))
                 self.assert_gone(name, app.minimized_context("x", {"note": message(text)})["note"])
                 result = app._agent_cloud_filter("x", {"summary": message(text), "data": {"note": message(text)}}, False)
                 self.assert_gone(name, json.dumps(result, ensure_ascii=False).replace("\\u00b0", "\u00b0"))
+
+    def test_shorter_longitudes_go_too(self):
+        with registration.sources():
+            seed = {**app._agent_seed(), "coordinates": set()}
+            for name, text, degrees in SHORTER:
+                for clean in (app._agent_scrub_text(message(text), seed, False), app.redact_coordinates(text),
+                              app._hosted_doc_text(message(text), seed, False),
+                              app.minimized_context("x", {"note": message(text)})["note"],
+                              app._agent_scrub_text(text, seed, False, guard=app._agent_guard_lines),
+                              app._agent_cloud_filter("x", {"data": {"note": message(text)}}, False)["data"]["note"]):
+                    for secret in SHORTER_SECRETS:
+                        self.assertNotIn(secret.format(d=degrees), clean, f"{name}: {clean!r}")
 
     def test_ordinary_readings_stay(self):
         with registration.sources():
@@ -161,14 +184,14 @@ class FormatTests(registration.Registered):
 class AnswerFormatTests(answer_only.Base):
     def test_no_hosted_provider_is_sent_either_half(self):
         self.boat()
-        for name, text in FORMATS:
+        for name, text in FORMATS + [(name, text) for name, text, _degrees in SHORTER]:
             ctx = answer_only.context(conversation=[{"role": "user", "content": message(text)}],
                                       local_docs=[{"path": "log.md", "title": "Log", "excerpt": message(text)}])
             providers = answer_only.HOSTED if name in ("hemisphere then signed", "comma decimals 3 places") else ["openai"]
             for provider in providers:
                 with self.subTest(name=name, provider=provider):
                     sent = self.ask(provider, json.loads(json.dumps(ctx)), message=message(text))
-                    for secret in SECRETS:
+                    for secret in SECRETS + ["45678"]:
                         self.assertNotIn(secret, sent.replace("\\u00b0", "\u00b0"), secret)
 
 

@@ -223,14 +223,17 @@ service was contacted in testing. **Rolling back brings the problem back.**
   `\n`) or a character that does not show is checked again with it decoded, and
   withheld whole (that excerpt, chat turn or reading) when a private value can be
   read there. Your Boat Chat instructions are checked line by line. Emoji are
-  ordinary text, and a short boat name is matched only as a word.
+  ordinary text, and a short boat name is matched only as a word. Letters such
+  as `ß` and ligatures are ordinary text too.
 - **Positions.** 0.22.0 and earlier could send all or half of a position in many
   formats, including two decimals with a hemisphere letter, degrees joined by
   hyphens, some map links and XML. They are now withheld, and a number beside a
   withheld position goes with it, so an unrelated number can be hidden too. So
   are short lists such as `[1,2.5]`, as before. Ordinary readings such as
   `1,200 W` stay; in free text, `12,345 W` and larger written with a comma are
-  withheld as a possible longitude.
+  withheld as a possible longitude. A number range written against or after a
+  direction letter, such as `10-12W` or `N 10-15`, reads as half a position;
+  `10-12 W` and `W 10-15 kn` stay.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
