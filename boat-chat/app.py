@@ -5146,8 +5146,8 @@ def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None
     return result
 
 
-def search_local_docs(query: str, limit: int = 8, vectors: bool = True) -> list[dict[str, str]]:
-    indexed = memory_index.search(query, limit=limit, vectors=vectors)
+def search_local_docs(query: str, limit: int = 8) -> list[dict[str, str]]:
+    indexed = memory_index.search(query, limit=limit)
     if indexed:
         return [
             {

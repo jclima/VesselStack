@@ -386,7 +386,7 @@ class Service:
             if changes:  # it may still arrive, so it is not called a failure and stays counted
                 return agent_tools.refusal(UNCONFIRMED)
             raise Refused("failed")
-        if receipt is not None and not proposals:  # nothing reached the write service
+        if receipt is not None and not proposals:  # nothing sent or refused, so it does not count
             self.proposals.give_back(receipt)
         if not box:
             raise Refused("failed")
