@@ -1768,12 +1768,17 @@ mcp_hold() {
     systemctl start "$MCP_SOCKET" >/dev/null 2>&1 || true
     mcp_socket_held
 }
-# True only when Tailscale is gone altogether: no program, no tailscaled unit and no saved state. Anything less,
-# or anything that cannot be asked, is not proof: saved state brings the handler back with Tailscale.
+# True only when Tailscale is gone altogether: no program, no snap data, no tailscaled unit that could start and no
+# saved state. Anything less, or anything that cannot be asked, is not proof: saved state brings the handler back
+# with Tailscale. `apt-get remove` leaves the unit masked, so "masked" counts like "not-found".
 mcp_tailscale_absent() {
-    local state="$SYSTEM_ROOT/var/lib/tailscale/tailscaled.state"
+    local state="$SYSTEM_ROOT/var/lib/tailscale/tailscaled.state" snap="$SYSTEM_ROOT/var/snap/tailscale"
     ! command -v tailscale >/dev/null 2>&1 || return 1
-    [ "$(systemctl show -p LoadState --value tailscaled.service 2>/dev/null </dev/null)" = not-found ] || return 1
+    [ ! -e "$snap" ] && [ ! -L "$snap" ] || return 1
+    case "$(systemctl show -p LoadState --value tailscaled.service 2>/dev/null </dev/null)" in
+        not-found|masked) ;;
+        *) return 1 ;;
+    esac
     [ ! -e "$state" ] && [ ! -L "$state" ]
 }
 # The only function that stops, disables or removes the socket unit. It first makes sure (mcp_unpublish) that no
@@ -1811,7 +1816,7 @@ mcp_ts_running() {
 }
 # $1: the command to run afterwards.
 mcp_saved_words() {
-    printf 'The address is saved under another Tailscale account on this computer. Switch to it (sudo tailscale switch), then run this again: %s. Or remove Tailscale completely from this computer, including its saved state (/var/lib/tailscale).' "$1"
+    printf 'The address is saved under another Tailscale account on this computer. Switch to it (sudo tailscale switch), then run this again: %s. Or remove Tailscale completely from this computer (sudo apt-get purge tailscale), including its saved state (/var/lib/tailscale).' "$1"
 }
 # The ways to finish when the handler could not be confirmed gone. $1: the command to run afterwards.
 mcp_finish_words() {
@@ -1826,7 +1831,7 @@ mcp_finish_words() {
     elif mcp_tailscale_absent; then
         printf 'Tailscale is gone from this computer. Finish with: %s' "$1"
     else
-        printf 'Tailscale is only partly removed. Either install it again (sudo vesselstackctl remote enable), or remove it completely, including its saved state (/var/lib/tailscale). Then run: %s' "$1"
+        printf 'Tailscale is only partly removed. Either install it again (sudo vesselstackctl remote enable), or remove it completely (sudo apt-get purge tailscale), including its saved state (/var/lib/tailscale). Then run: %s' "$1"
     fi
 }
 mcp_finish_hint() {
@@ -2679,7 +2684,7 @@ mcp_uninstall_withdraw() {
     else
         echo "  - Connect Tailscale (sudo tailscale up), then run this again" >&2
     fi
-    echo "  - or remove Tailscale completely from this computer, including its saved state (/var/lib/tailscale)" >&2
+    echo "  - or remove Tailscale completely from this computer (sudo apt-get purge tailscale), including its saved state (/var/lib/tailscale)" >&2
     return 1
 }
 # Every part of connected apps goes, so no key can work after a later reinstall. 1: something is left.

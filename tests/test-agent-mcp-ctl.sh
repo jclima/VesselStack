@@ -37,7 +37,11 @@ verb = words[0] if words else ""
 if verb == "show":
     unit = words[-1]
     if "LoadState" in args:
-        print("loaded" if os.path.exists("/etc/systemd/system/" + unit) else "not-found")
+        path = "/etc/systemd/system/" + unit
+        if os.path.islink(path) and os.readlink(path) == "/dev/null":
+            print("masked")
+        else:
+            print("loaded" if os.path.exists(path) else "not-found")
     if "--property=Listen" in args and os.path.exists(fake + "/active/" + unit):
         if "--value" not in args:
             print("ActiveState=active")
@@ -947,11 +951,13 @@ echo "ok - saved state"
 ok agent-mcp enable
 mv "$BIN/tailscale" "$T/tailscale.away"
 mkdir -p /var/lib/tailscale
-for left in /var/lib/tailscale/tailscaled.state "$UNITS/tailscaled.service"; do
-    : > "$left"
+for left in /var/lib/tailscale/tailscaled.state "$UNITS/tailscaled.service" /var/snap/tailscale; do
+    if [ "$left" = /var/snap/tailscale ]; then mkdir -p "$left"; else : > "$left"; fi
     : > "$LOG"
     refused agent-mcp disable
     said "only partly removed"
+    said "sudo apt-get purge tailscale"
+    said "/var/lib/tailscale"
     unsaid "sudo rm"
     kept "partly removed ($left)"
     [ -f "$RECORD" ] || fail "partly removed: record gone"
@@ -959,14 +965,18 @@ for left in /var/lib/tailscale/tailscaled.state "$UNITS/tailscaled.service"; do
     grep -q 'only partly removed' "$T/out" || fail "status when partly removed"
     refused uninstall
     said "Finish in one of two ways"
+    said "sudo apt-get purge tailscale"
     kept "uninstall, partly removed ($left)"
-    rm "$left"
+    rm -r "$left"
 done
+# `apt-get remove` leaves the unit masked: with the program and the saved state gone, Tailscale is gone.
+ln -s /dev/null "$UNITS/tailscaled.service"
 ok agent-mcp status --json
 grep -q 'Tailscale is gone from this computer' "$T/out" || fail "status when Tailscale is gone"
 ok agent-mcp disable
 [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] && [ ! -e "$RECORD" ] && [ ! -e "$RECORD.intent" ] ||
     fail "Tailscale gone: not released"
+rm "$UNITS/tailscaled.service"
 mv "$T/tailscale.away" "$BIN/tailscale"
 rm -f "$FAKE/serve.json"
 install -d -m 0750 -o root -g vesselstack-agent "$STORE"

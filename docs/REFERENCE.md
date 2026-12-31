@@ -3848,7 +3848,8 @@ With [connected apps](../README.md#connecting-your-own-ai-app-not-usable-yet), u
 address before anything else. If that cannot be confirmed, it deletes their access keys, turns them off, keeps port
 8791 held and stops with an error, removing nothing else. With Tailscale connected (`sudo tailscale up`), run
 `sudo tailscale serve --https=8791 off`, or remove
-Tailscale completely including its saved state (`/var/lib/tailscale`), then run the uninstall again.
+Tailscale completely (`sudo apt-get purge tailscale`) including its saved state (`/var/lib/tailscale`), then run the
+uninstall again.
 
 After verifying an off-boat backup, default-path installations can also remove
 all configuration and data with the explicit destructive confirmation. Purge

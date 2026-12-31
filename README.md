@@ -929,7 +929,9 @@ sudo vesselstackctl agent-mcp disable
   `sudo tailscale switch` to it and run `disable` again, or remove Tailscale completely.
   A restore then does not start and keeps the keys. Uninstall removes the address first; if it cannot, it deletes
   the keys, holds the port and stops with nothing else removed, with or without `--purge-data`. Remove the address
-  as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again. A restore that
+  as above, or remove Tailscale completely (`sudo apt-get purge tailscale`, and `/var/lib/tailscale` if it is still
+  there), and run it again. After `apt-get remove` the masked `tailscaled` unit does not count as Tailscale; a snap
+  installation (`/var/snap/tailscale`) does. A restore that
   starts and then fails leaves connected apps off and their keys removed, also when it is rolled back from a rescue
   system; if the keys cannot be removed, it says so and does not start.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
