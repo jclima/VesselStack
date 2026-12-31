@@ -218,7 +218,7 @@ service was contacted in testing. **Rolling back brings the problem back.**
   hosted service can come in a different order, and a search for a fact may
   return nothing; the boat overview lookup still gives the permitted fields. A
   model on the boat computer is not affected.
-- **Accented names and degree signs.** In 0.22.0, an accented boat name in
+- **Accented names and degree signs.** In 0.21.1 to 0.22.0, an accented boat name in
   `boat_facts.json`, or a position written there with a degree sign, could reach
   a hosted service. Ordinary text is still redacted word by word. Text that
   holds a written-out escape (`\u00e9`, `\x41`, `&#65;`, `%41`, `\n`) or a

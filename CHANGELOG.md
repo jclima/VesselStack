@@ -24,16 +24,18 @@ ranges say which releases sent it in those tests.
 - **MMSI and call sign** written in your documents: 0.4.1 to 0.9.1.
 - **A position, in part or whole.**
   - Signed decimal degrees in your documents: 0.4.1 to 0.13.0.
-  - A hemisphere letter on one half only (`N48.12345, -123.45678`) and NMEA
-    `ddmm.mmmm`: every release tested, 0.4.1 to 0.22.0. 0.22.0 also sent the
-    first over the Telegram bridge.
-  - Comma decimals such as `37,123 N, 122,345 W`: 0.4.1 to 0.13.0, and 0.22.0 in
-    lookup results.
-  - The `º` or `˚` sign, `latitude`/`longitude` keys, some map links and labelled
-    grid squares: 0.22.0.
-- **IP addresses** in your documents: every release tested, 0.4.1 to 0.22.0.
-  **MAC addresses, `*.ts.net` names** and the value of a Home Assistant hotspot
-  entity: 0.22.0.
+  - A hemisphere letter on one half only (`N48.12345, -123.45678`), NMEA
+    `ddmm.mmmm`, the `º` sign, `latitude`/`longitude` keys, `#map=` map links
+    and labelled grid squares: every release tested, 0.4.1 to 0.22.0. 0.22.0
+    also sent the first over the Telegram bridge.
+  - A position with a degree sign in your boat facts: 0.21.1 to 0.22.0, with
+    lookups off or on. Assume earlier releases sent it too.
+  - Comma decimals such as `37,123 N, 122,345 W`: 0.4.1 to 0.13.0, and 0.21.1 to
+    0.22.0 in lookup results.
+- **IP addresses, MAC addresses and `*.ts.net` names** in your documents: every
+  release tested, 0.4.1 to 0.22.0.
+- **The value of a Home Assistant hotspot entity** in lookup results: tested in
+  0.22.0. Assume 0.21.1 and 0.21.2 sent it too.
 
 Releases before 0.10.0 had no privacy filter for these requests. Releases before
 0.4.1 were not tested. A model that runs on the boat computer keeps the text on
