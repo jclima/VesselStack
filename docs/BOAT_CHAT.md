@@ -1483,7 +1483,10 @@ is never published to the internet.
 - **Verify:** `sudo vesselstackctl agent-mcp status` shows the mode, the lookups,
   the address and the apps with a working key.
 - **Rollback:** choose **Turn off**, or run
-  `sudo vesselstackctl agent-mcp disable`.
+  `sudo vesselstackctl agent-mcp disable`. Before you go back to an older
+  release, run `sudo vesselstackctl agent-mcp disable` and then
+  `sudo vesselstackctl agent client revoke --all`. See
+  [going back](#go-back-to-an-older-release).
 
 ### Add an app
 
