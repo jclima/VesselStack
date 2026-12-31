@@ -1,5 +1,29 @@
 # Validation
 
+## Unreleased: connected AI apps
+
+Measured on 31 December 2026 on an arm64 development Mac (Python 3.15.2, Node 26.8.1), with fictional data. Container
+tests ran in a local arm64 Linux image with no network, using a stand-in systemd and Tailscale where they need them.
+
+At commit `10f2e95`, the last one that changes code or tests:
+
+- `tests/run-python.sh`, the full Python suite: 5797 tests passed, 45 skipped.
+- All five `tests/*.cjs` files passed.
+- `tests/test-distribution.sh` passed with ShellCheck 0.11.0, as did the errors-only ShellCheck step from CI, the
+  public-tree check and `git diff --check` against `main`.
+- In containers, `test-agent-mcp-ctl.sh`, `test-lifecycle.sh`, `test-apps-controller.sh` and `test-remote.sh` passed.
+
+At commit `8b52988`, and not run again afterwards: `test-agent-mcp-linux.sh`, `test-build-package.sh`,
+`test-clean-install.sh`, `test-migrations.sh`, `test-offline-install.sh` and `test-get-vesselstack.sh` passed. Between
+the two commits the code change is one message of the sign-in helper and one comment in `vesselstackctl`.
+
+Boat Chat's privacy filter: `boat-chat/memory_index.py` is the same as on `main`, and no function of the filter itself
+differs in `boat-chat/app.py`. The function that reads what the filter must recognise now keeps its timeout memory for
+connected apps apart from Boat Chat's own.
+
+Not tested: a real Raspberry Pi, a real tailnet, a real heater, a real tool call from Claude Code or Codex, and
+`tests/test-agent-mcp-systemd.sh` on a real systemd. CI's own image for the controller test has not been built.
+
 ## 0.20.0 release validation
 
 **Rehearsal on a test Pi.** Run at commit `fb8bffa` on a Raspberry Pi 4 (Debian
