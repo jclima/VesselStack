@@ -934,7 +934,7 @@ grep -q 'serve --https=8791 off' "$LOG" || fail "a second route: our handler was
 rm "$FAKE/serve.json"
 ok agent-mcp disable
 # Another address or port is not the adapter: left alone, and the port given back.
-for handler in "$(web 8791 8791 / http://192.168.1.5:8791)" "$(web 8791 8791 / http://127.0.0.1:18791)"; do
+for handler in "$(web 8791 8791 / http://192.0.2.5:8791)" "$(web 8791 8791 / http://127.0.0.1:18791)"; do
     ok agent-mcp enable
     printf '%s\n' "$handler" > "$FAKE/serve.json"
     ok agent-mcp disable
