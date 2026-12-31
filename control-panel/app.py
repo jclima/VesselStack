@@ -4080,10 +4080,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             subject = self.gateway_subject()
             if not subject:
                 raise ValueError("Sign in again.")
+            record = vsauth.panel_record(auth_store())  # before the check, to see a change made from here on
             if not self._check_secure_access_passphrase(payload, subject, missing="Set a Control Panel passphrase in Settings before connecting your own AI app."):
                 return
         if route == "add":
-            self.send_json(*agent_mcp.add(wanted[0], wanted[1], CTL, child_environment()))
+            status, answer = agent_mcp.add(wanted[0], wanted[1], CTL, child_environment())
+            # No lock is held across the slow add; the passphrase is looked at again instead. A change written
+            # after this look finds the new app in the list and removes it (vsauth.panel_passphrase_change).
+            directory = vsauth.apps_directory()
+            if status == 200 and (vsauth.apps_removal_pending(directory) or vsauth.panel_record(auth_store()) != record):
+                status, answer = agent_mcp.withdraw(answer, "boat code" if easy_sign_in() else "passphrase",
+                                                    directory, child_environment())
+            self.send_json(status, answer)
         else:
             self.send_json(*agent_mcp.switch(mode, AGENT_MCP_JOB, CTL, child_environment(), with_lookups))
 

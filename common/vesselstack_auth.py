@@ -1485,7 +1485,7 @@ def _remove_apps(directory: str) -> bool:
         return False
 
 
-def _panel_record(store: "AuthStore") -> Any:
+def panel_record(store: "AuthStore") -> Any:
     """What is stored as the passphrase.  Never equal to another reading when it cannot be told."""
     try:
         store.require_readable()
@@ -1509,30 +1509,50 @@ def panel_passphrase_change(store: "AuthStore"):
     """Wrap every write of the CONTROL PANEL's passphrase.  Never fails the change: see `.left`."""
     directory, result = apps_directory(), AppsRemoval()
     if not apps_present(directory):
-        yield result
-        return
-    ignored = {}
-    with _change_lock(directory, True):
-        if threading.current_thread() is threading.main_thread():
-            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                ignored[number] = signal.signal(number, signal.SIG_IGN)
+        before = panel_record(store)
         try:
-            earlier = apps_removal_pending(directory)
-            _write_marker(directory)
-            before = _panel_record(store)
-            try:
-                yield result
-            finally:
-                if _panel_record(store) == before and not earlier:
-                    _clear_marker(directory)
-                elif _remove_apps(directory):
-                    result.removed = True
-                    _clear_marker(directory)
-                else:
-                    result.left = True
+            yield result
         finally:
-            for number, handler in ignored.items():
-                signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+            # The first app ever may have been added meanwhile.  Whoever adds it saves the list and then reads the
+            # record; here the record is written and then the list looked for, so one of the two sees the other.
+            if panel_record(store) != before and apps_present(directory):
+                with _change_lock(directory, True), _signals_ignored():
+                    _write_marker(directory)
+                    _remove_marked(directory, result)
+        return
+    with _change_lock(directory, True), _signals_ignored():
+        earlier = apps_removal_pending(directory)
+        _write_marker(directory)
+        before = panel_record(store)
+        try:
+            yield result
+        finally:
+            if panel_record(store) == before and not earlier:
+                _clear_marker(directory)
+            else:
+                _remove_marked(directory, result)
+
+
+@contextlib.contextmanager
+def _signals_ignored():
+    """Signals can be changed only in the main thread; elsewhere this does nothing."""
+    ignored = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            ignored[number] = signal.signal(number, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        for number, handler in ignored.items():
+            signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+
+
+def _remove_marked(directory: str, result: AppsRemoval) -> None:
+    if _remove_apps(directory):
+        result.removed = True
+        _clear_marker(directory)
+    else:
+        result.left = True
 
 
 def finish_apps_removal() -> bool:

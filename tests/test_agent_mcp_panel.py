@@ -9,6 +9,7 @@ import io
 import json
 import os
 import logging
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -312,31 +313,168 @@ class KeyTests(McpCase):
         self.assertEqual(self.removals(), [])
 
 
-class LockTests(McpCase):
-    """The real store and the real helper, run as this user instead of root."""
+class RealStore(McpCase):
+    """The real store and the real helper, run as this user instead of root.  No app has been added yet."""
 
-    def test_removal_works_while_another_command_holds_the_lifecycle_lock(self):
-        wrapper = self.root / "real_admin.py"
-        wrapper.write_text("import os, sys\nsys.path.insert(0, %r)\nimport mcp_admin\n"
-                           "d = os.environ['AGENT_MCP_DIR']\n"
-                           "sys.exit(mcp_admin.main(admin=mcp_admin.Admin(d, d, uid=-1)))\n" % str(ROOT / "agent-mcp"))
-        # As the controller: while its lock is held, every change is refused as busy.
-        self.ctl.write_text("#!%s\nimport sys\nsys.exit(75)\n" % sys.executable)
+    def setUp(self):
+        super().setUp()
+        self.wrapper = self.root / "real_admin.py"
+        self.wrapper.write_text("import os, sys\nsys.path.insert(0, %r)\nimport mcp_admin\n"
+                                "d = os.environ['AGENT_MCP_DIR']\n"
+                                "sys.exit(mcp_admin.main(admin=mcp_admin.Admin(d, d, uid=-1)))\n"
+                                % str(ROOT / "agent-mcp"))
         sys.path.insert(0, str(ROOT / "agent-mcp"))
         self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
         import mcp_admin
         import mcp_clients
         (self.apps / "clients.json").unlink()
-        admin = mcp_admin.Admin(str(self.apps), str(self.apps), uid=-1)
-        (one, first), (_, second) = admin.add("laptop"), admin.add("tablet")
-        reader = mcp_clients.Reader(admin.path, {os.geteuid()})
-        with mock.patch.object(mcp, "ADMIN", wrapper), lifecycle_lock.LifecycleLock(self.root, self.root):
+        self.admin = mcp_admin.Admin(str(self.apps), str(self.apps), uid=-1)
+        self.reader = mcp_clients.Reader(self.admin.path, {os.geteuid()})
+        patcher = mock.patch.object(mcp, "ADMIN", self.wrapper)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class LockTests(RealStore):
+    def test_removal_works_while_another_command_holds_the_lifecycle_lock(self):
+        # As the controller: while its lock is held, every change is refused as busy.
+        self.ctl.write_text("#!%s\nimport sys\nsys.exit(75)\n" % sys.executable)
+        (one, first), (_, second) = self.admin.add("laptop"), self.admin.add("tablet")
+        reader = self.reader
+        with lifecycle_lock.LifecycleLock(self.root, self.root):
             status, body = self.send("revoke", {"id": one["id"]})
             self.assertEqual((status, body.get("message")), (200, "Removed laptop. Its key no longer works."), body)
             self.assertIsNone(reader.verify(first))
             self.assertTrue(reader.verify(second))
             self.assertEqual(self.send("revoke", {"all": True})[0], 200)
             self.assertIsNone(reader.verify(second))
+
+
+class AddDuringPassphraseChangeTests(RealStore):
+    """A key added with a passphrase that has since changed must not work, however the two overlap."""
+    NEW = "a different fictional passphrase"
+
+    def setUp(self):
+        super().setUp()
+        # As the controller's `agent client add`, over the same store.
+        self.ctl.write_text("#!%s\nimport os, sys\nos.environ['AGENT_MCP_DIR'] = %r\n"
+                            "a = sys.argv[1:]\nos.execv(sys.executable, [sys.executable, %r, 'add', a[3], '--days', "
+                            "a[5], '--json'])\n" % (sys.executable, str(self.apps), str(self.wrapper)))
+
+        def remove(directory):
+            done = subprocess.run([sys.executable, str(self.wrapper), "revoke-all", "--json"], capture_output=True,
+                                  env=dict(os.environ, AGENT_MCP_DIR=directory), check=False)
+            return done.returncode == 0
+
+        patcher = mock.patch.object(panel.vsauth, "_remove_apps", remove)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.changed = False
+
+    def change(self):
+        store = panel.auth_store()
+        with panel.vsauth.panel_passphrase_change(store):
+            store.set_passphrase(self.NEW)
+        self.changed = True
+
+    def around_add(self, before=None, after=None):
+        original = mcp.add
+
+        def add(*args):
+            if before:
+                before()
+            answer = original(*args)
+            self.added = answer[1].get("token")
+            if after:
+                after()
+            return answer
+
+        return mock.patch.object(mcp, "add", add)
+
+    def refused(self, status, body):
+        self.assertEqual((status, body["reason"]), (409, "passphrase_changed"), body)
+        self.assertNotIn("token", body)
+        for words in ("passphrase changed", "try again"):
+            self.assertIn(words, body["error"].lower())
+        self.assertIsNone(self.reader.verify(self.added))
+        self.assertEqual([c for c in self.admin.list() if c["status"] == "active" and c["name"] == "laptop"], [])
+
+    def points(self, check):
+        """With an app already listed, then the first app ever."""
+        for existing in (True, False):
+            with self.subTest(existing=existing):
+                for name in ("clients.json", "apps-to-be-removed"):
+                    (self.apps / name).unlink(missing_ok=True)
+                if existing:
+                    self.admin.add("tablet")
+                panel.auth_store().set_passphrase(base.PASSPHRASE)
+                check()
+
+    def test_without_a_change_the_key_is_returned(self):
+        def check():
+            status, body = self.send("add", self.adding())
+            self.assertEqual(status, 200, body)
+            self.assertTrue(self.reader.verify(body["token"]))
+
+        self.points(check)
+
+    def test_a_change_between_the_passphrase_check_and_the_add(self):
+        def check():
+            with self.around_add(before=self.change):
+                self.refused(*self.send("add", self.adding()))
+
+        self.points(check)
+
+    def test_a_change_after_the_app_was_saved(self):
+        def check():
+            with self.around_add(after=self.change):
+                self.refused(*self.send("add", self.adding()))
+
+        self.points(check)
+
+    def test_a_change_between_the_comparison_and_the_reply(self):
+        original = panel.ControlPanelHandler.send_json
+
+        def send_json(handler, status, payload, *rest):
+            if "token" in payload:
+                self.change()
+            original(handler, status, payload, *rest)
+
+        def check():
+            self.changed = False
+            with mock.patch.object(panel.ControlPanelHandler, "send_json", send_json):
+                status, body = self.send("add", self.adding())
+            self.assertEqual((status, self.changed), (200, True), body)
+            self.assertIsNone(self.reader.verify(body["token"]))
+
+        self.points(check)
+
+    def test_a_change_that_started_before_the_add_and_finishes_after_it(self):
+        def check():
+            store = panel.auth_store()
+            with panel.vsauth.panel_passphrase_change(store):
+                status, body = self.send("add", self.adding())
+                store.set_passphrase(self.NEW)
+            # With a list the marker refuses the add; with none yet, the change finds the new list afterwards.
+            if status == 200:
+                self.assertIsNone(self.reader.verify(body["token"]))
+            self.assertEqual([c for c in self.admin.list() if c["status"] == "active"], [])
+
+        self.points(check)
+
+    def test_a_waiting_removal_keeps_the_key_back(self):
+        with self.around_add(after=lambda: (self.apps / "apps-to-be-removed").write_text("")):
+            self.refused(*self.send("add", self.adding()))
+
+    def test_a_key_that_cannot_be_removed_is_said(self):
+        self.wrapper_fails = self.root / "fails.py"
+        self.wrapper_fails.write_text("print('?')\nraise SystemExit(1)\n")
+        with self.around_add(after=self.change), mock.patch.object(panel.vsauth, "_remove_apps", return_value=False), \
+                mock.patch.object(mcp, "ADMIN", self.wrapper_fails):
+            status, body = self.send("add", self.adding())
+        self.assertEqual((status, body["reason"]), (503, "not_removed"), body)
+        self.assertNotIn("token", body)
+        self.assertIn("Remove all apps", body["error"])
 
 
 class StateTests(McpCase):

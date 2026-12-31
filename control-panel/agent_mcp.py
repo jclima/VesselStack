@@ -199,6 +199,19 @@ def add(name, days, ctl, env):
     return _refused(502, MAYBE_ADDED, "maybe_added")
 
 
+CHANGED = "Your %s changed while the app was being added, so the app was removed. Try again."
+CHANGED_LEFT = ("Your %s changed while the app was being added, and the app could not be removed. Choose Remove all "
+                "apps, then try again.")
+
+
+def withdraw(answer, word, directory, env):
+    """For a key made while `word` (the passphrase or boat code) was changing: removed, and never returned."""
+    removed = revoke({"id": answer["client"]["id"]}, directory, env)[0]
+    if removed in (200, 404):  # 404: the change has removed it already
+        return _refused(409, CHANGED % word, "passphrase_changed")
+    return _refused(503, CHANGED_LEFT % word, "not_removed")
+
+
 def _absent(path):
     try:
         os.lstat(path)
