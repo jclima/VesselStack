@@ -412,6 +412,10 @@ _LOOKAROUND_RE = r"\(\?<?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"  # "(?<!...)" 
 # Emoji presentation selectors and joiners, which hide nothing when they follow a symbol.
 _EMOJI_JOINERS = "\ufe0e\ufe0f\u200d"
 _EMOJI_JOINER_RE = re.compile("[\ufe0e\ufe0f\u200d]+")
+# Emoji that are not symbols to Unicode (information, arrows, double marks), and the keycap marks on a digit.
+# Not punctuation or maths signs in general: a selector inside "48.12345" still has to count as hidden.
+_EMOJI_BASES = "\u2139\u203c\u2049\u2194\u2195\u2196\u2197\u2198\u2199\u21a9\u21aa\u2934\u2935\u3030\u303d"
+_EMOJI_KEYCAP_RE = re.compile("(?<=[0-9#*])\ufe0f\u20e3")
 # Set while the copy without hidden characters is read: the places where one was taken out, which may have
 # glued a value to the word before or after it.
 _SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
@@ -478,8 +482,9 @@ def _view_emoji(text: str) -> str:
     """The text without the selectors and joiners of emoji."""
     def keep(match: re.Match[str]) -> str:
         before = text[match.start() - 1:match.start()]
-        return "" if before and unicodedata.category(before) in ("So", "Sk") else match[0]
+        return "" if before and (before in _EMOJI_BASES or unicodedata.category(before) in ("So", "Sk")) else match[0]
 
+    text = _EMOJI_KEYCAP_RE.sub("", text)
     return _EMOJI_JOINER_RE.sub(keep, text) if any(char in text for char in _EMOJI_JOINERS) else text
 
 
@@ -562,10 +567,14 @@ def _agent_guard_lines(plain: Callable[[str], str], text: str) -> str:
     value can be wrapped, and withholds only the lines it finds something in.
     """
     out = plain(text)
-    if out != text and _hidden_marks(out) != _hidden_marks(text):  # guard each line by itself instead
-        lines = [_agent_guard(plain, line) for line in text.split("\n")]
-    else:
-        lines = out.split("\n")
+    lines = out.split("\n")
+    if out != text and _hidden_marks(out) != _hidden_marks(text):  # step 1 cut through something hidden
+        before = text.split("\n")
+        if len(before) == len(lines):  # keep what step 1 found, and guard only the lines it cut through
+            lines = [new if _hidden_marks(new) == _hidden_marks(old) else _agent_guard(plain, old)
+                     for old, new in zip(before, lines)]
+        else:  # lines were joined: guard each by itself, then find again what is wrapped
+            lines = plain("\n".join(_agent_guard(plain, line) for line in before)).split("\n")
     for size in (1, 2, 3):
         for at in range(len(lines) - size + 1):
             window = lines[at:at + size]
@@ -595,9 +604,12 @@ def _agent_counts(pattern: re.Pattern[str], match: re.Match[str]) -> bool:
     if seams is None:
         return True
     start, end = match.span()
-    low = start if start in seams else max(0, start - 64)  # longer than any lookbehind here
+    around = max(0, start - 64)  # longer than any lookbehind here
+    low = start if start in seams else around
     high = end if end in seams else end + 64
-    return pattern.match(match.string[low:high], start - low) is not None
+    # The second look keeps what a pattern asks for before a seam, as in "cp=" and then a removed character.
+    return (pattern.match(match.string[low:high], start - low) is not None
+            or pattern.match(match.string[around:end + 64], start - around) is not None)
 
 
 def _agent_sub(pattern: re.Pattern[str], repl: Any, text: str) -> str:
@@ -10144,8 +10156,8 @@ _AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f
 # Twelve hex digits together, as device names end, with the same test; the last part of a UUID is left.
 _AGENT_BARE_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
                                 r"[0-9A-Fa-f]{12}(?![0-9A-Za-z])")
-# A local address written into a name or an id with "_" or "-".  Not after a year, as in a dated file name.
-_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?<!\d{4}[_-])(?:10|172|192|127|169|100)([_-])"
+# A local address written into a name or an id with "_" or "-".  "10" after a year is a month in a file name.
+_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?:(?<!\d{4}[_-])10|172|192|127|169|100)([_-])"
                                    r"\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
 _AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
 _AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")

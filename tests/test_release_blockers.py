@@ -122,6 +122,26 @@ class ShortNameTests(answer_only.Base):
         wrapped = scrub("Keep.\nOne.\nThe boat Example\\n is A\u200bv\u200ba.\nTwo.")
         self.assertIn("Keep.\nOne.\n[withheld]\nTwo.", wrapped)
 
+    def test_a_wrapped_value_survives_a_line_that_step_one_cuts_through(self):
+        wrapped = ("Boat Example\u00a0Lantern.\nMoor Example\nLantern here.\n48.12345,\n-123.45678")
+        self.named("Example Lantern", [])
+        app.BOAT_CHAT_AGENT.write_text("Keep this.\n" + wrapped + "\nAnd this.")
+        app._SYSTEM_PROMPT_CACHE.update(mtime=None, text="")
+        prompt = app.system_prompt({"_strict_system": True})
+        self.assertIn("Keep this.", prompt)
+        self.assertIn("And this.", prompt)
+        for secret in ("Lantern", "48.12345", "123.45678"):
+            self.assertNotIn(secret, prompt)
+
+    def test_emoji_cost_nothing_and_a_selector_elsewhere_still_counts(self):
+        self.named("Ava", [])
+        seed = app._agent_seed()
+        for emoji in ("\u26a0\ufe0f", "\u2139\ufe0f", "1\ufe0f\u20e3", "\u2194\ufe0f", "\u203c\ufe0f", "#\ufe0f\u20e3"):
+            text = emoji + " Load 1,200 W"
+            self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+        for text in ("48.\ufe0f12345 N", "cp=\u200b48.12345~-123.45678"):
+            self.assertNotIn("12345", app._agent_scrub_text(text, seed, False), repr(text))
+
     def test_document_errors_give_no_documents(self):
         self.named("Ava", [])
         seed = app._agent_seed()
@@ -132,7 +152,7 @@ class ShortNameTests(answer_only.Base):
 
 
 JOINED = ["a8032abe54dc", "shellyplus1pm-a8032abe54dc", "A8032ABE54DC", "MAC: 001122334455", "aa_bb_cc_dd_ee_ff",
-          "192_168_7_9", "192-168-7-9", "10_1_2_3", "169-254-10-20", "shelly_192_168_7_9_2", "a80\\u200b32abe54dc"]
+          "192_168_7_9", "192-168-7-9", "10_1_2_3", "169-254-10-20", "cam-1234-192-168-7-9", "shelly_192_168_7_9_2", "a80\\u200b32abe54dc"]
 KEPT = ["001122334455", "550e8400-e29b-41d4-a716-446655440000", "0xa8032abe54dc", "8_8_8_8", "1-2-3-4",
         "backup-2026-10-12-10-30", "deadbeefcafe"]
 
