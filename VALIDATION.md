@@ -156,50 +156,55 @@ by the 0.20.0 installer.
 ## 0.22.1: what Boat Chat sends to a hosted AI service
 
 **What was checked**, on a development Mac with fictional data (2026-12-30).
-`33c5b57` is the last commit that changed code. `ce65497` changed only the
-changelog and README after it.
+`acc8963` is the last commit that changed code or tests. Commits after it change
+documentation only.
 
-At `33c5b57`:
+At `acc8963`:
 
-- `tests/run-python.sh`, run once: 5503 tests, 43 skipped, none failed. It
-  includes the Boat Chat, agent, memory, config, privacy, Telegram and Control
-  Panel tests.
-- The five `tests/*.cjs` checks and `shellcheck -S error` with the `find`
-  command in `ci.yml`.
+- `tests/run-python.sh`, run once from its own worktree: 5522 tests, 43
+  skipped, none failed. It includes the
+  Boat Chat, agent, memory, config, privacy, Telegram and Control Panel tests.
+- The five `tests/*.cjs` checks; `tests/test-distribution.sh` with ShellCheck
+  0.11.0, no severity override and no exclusions; the `shellcheck -S error` step
+  from `ci.yml`; the public tree check; and `git diff --check` against 0.22.0.
+- In throwaway `vs-review-shell` containers (`--pull=never --network none`):
+  `test-build-package.sh`, `test-clean-install.sh`, `test-migrations.sh`,
+  `test-offline-install.sh`, `test-get-vesselstack.sh`,
+  `test-apps-controller.sh`, and `test-lifecycle.sh` with `--cap-add SYS_ADMIN
+  --security-opt apparmor=unconfined`.
 - Requests captured before they left, with sockets blocked, for OpenAI,
-  Anthropic, Vercel, OpenRouter, xAI, an OpenAI-compatible service, Google,
+  Anthropic, Vercel, OpenRouter, xAI, Google, an OpenAI-compatible service,
   Bedrock, `codex_cli`, `claude_cli` and Ollama on another computer: lookups off,
   web search on, the Telegram bridge, and, for the providers that have lookups,
-  lookups on with and without web search. None held a made-up name, position,
-  IP address or MAC address. The same harness on 0.22.0 found them.
-- A second capture, with `boat_facts.json` as the installer writes it, escaped and
-  raw, with and without a document index: OpenAI with lookups off, on, web search
-  and Telegram. No made-up value was found.
-- Each release tag from 0.4.1 to 0.22.0 was probed with OpenAI answers without
-  lookups; 0.21.1, 0.21.2 and 0.22.0 also with an accented name in the boat
-  facts. The ranges in the release notes come from these runs.
-- Over-hiding: none of 2100 passages from 37 repository documents and bundled
-  knowledge files was withheld whole, with a made-up boat.
-- Time: with hostile text of 100,000 characters no single filter call passed
-  2 s. A first document search with 600 made-up AIS targets took 1.2 s.
-
-At `ce65497`:
-
-- `tests/test-distribution.sh` with ShellCheck 0.11.0, no severity override and no
-  exclusions; the public tree check; and `git diff --check` against 0.22.0.
-- In throwaway `vs-review-shell` containers (`--pull=never --network none`):
-  `test-clean-install.sh`, `test-migrations.sh`, `test-offline-install.sh`,
-  `test-get-vesselstack.sh`, `test-apps-controller.sh`, `test-build-package.sh`,
-  and `test-lifecycle.sh` with `--cap-add SYS_ADMIN --security-opt
-  apparmor=unconfined`.
-- The ten Python test files that name the README, changelog or `docs/`: 516
-  tests, none failed.
+  lookups on with and without web search. A second harness wrote
+  `boat_facts.json` as the installer does, escaped and raw, with and without a
+  document index (OpenAI). No request held one of the made-up values they look
+  for.
+- Short names: tests send boats named "Ava", "Sol", "Ace" and "Example Lantern"
+  with an AIS target "ART", and 40 short AIS names, through the request builder
+  with stubbed HTTP. Ordinary lines with emoji, a no-break space, a written
+  `\n`, `%20` or `&amp;` arrive unchanged.
+- Against 0.22.0: on a generated set of inputs, the only private values 0.22.0
+  withheld that now pass are power readings such as `1,200 W` and `5,123 W`
+  (coordinate filter and first filter).
+- Over-hiding, over 2116 passages from the repository's Markdown files and
+  bundled knowledge as they were at `cbf9212`, with one made-up boat, each of 40
+  short names as the boat or an AIS target, and all 40 as AIS targets: 4 passages
+  were withheld whole in every case, against none in 0.22.0. All four describe
+  this filter, with escapes beside example values. With the ordinary boat 216
+  passages changed against 42 in 0.22.0, and with 40 AIS targets 258 against 89;
+  every passage changed only by 0.22.1 lost a network address.
+- Time: lines of 100,000 characters padded with spaces, digits, hex, written
+  breaks and similar took under 1 s each with 40 AIS targets, and 32,000 spaces
+  after `1234.56` took under 0.1 s.
 
 **Not checked:** no real AI service was contacted. No install on a physical
 Raspberry Pi, offline upgrade or lifecycle check on a real boat computer has been
 done. The container and simulated checks above do not replace them. CI has not
 run on these commits. The tests not run by the commands above, such as the real
-systemd and Home Assistant container tests, were not run.
+systemd and Home Assistant container tests, were not run. The release tags from
+0.4.1 to 0.22.0 were probed earlier, for the ranges in the release notes, and not
+again.
 
 ## 0.22.0: easy sign-in, the boat address and allowed heaters
 

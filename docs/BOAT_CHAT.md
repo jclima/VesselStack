@@ -746,7 +746,10 @@ Before sending, Boat Chat withholds:
   LAN, public, external or WAN IP address, and entities whose state is an IP or
   MAC address;
 - IP and MAC addresses and `*.ts.net` names in any text, including your question,
-  earlier turns and names. Four numbers right after `version` or `v` are kept
+  earlier turns and names. A MAC address is also found as twelve hex digits
+  (with a letter and a digit, or after a label such as “MAC”) or joined by `_`,
+  and a local IP address joined by `_` or `-`. An entity whose ID holds one is
+  given a stand-in ID. Four numbers right after `version` or `v` are kept
   unless they are a local, loopback, link-local or shared carrier-grade NAT
   address (as Tailscale uses). Other
   four-part numbers are withheld, even when they are a version or a section
@@ -772,30 +775,37 @@ withhold an exchange that had nothing to do with another boat.
 Filtering has two steps. First, the whole text is matched as it stands and only
 what is found is replaced. Second, text that holds a written-out escape (`\u00e9`,
 `\n`, `\x41`, `&#65;`, `&Eacute;`, `&deg;`, `%41`) or a character that does not
-show (a zero-width space, a variation selector, a control character) is decoded
-and read again, once with those characters gone and once with them as spaces. If
-either reading shows a private value, the whole string is replaced with
-`[withheld]`: that document excerpt, that chat turn or that reading. The same
-happens when escapes are nested too deeply to read. A no-break or thin space
-between a number and its unit is ordinary spacing. In these two readings no
-exception applies: a power reading such as `1,200 W`, a public four-part number
-after `version`, or a short list such as `[1,2.5]` also withholds the string. So
-some text is hidden that did not need to be.
+show (a zero-width space, a control character, a no-break space) is decoded and
+read again, with those characters gone and with them as spaces. With them gone, a
+match counts only where each end is a word boundary or a place where one was
+taken out, so a boat called “Sol” does not hide “Solar”. If either reading shows
+a private value, the whole string is replaced with `[withheld]`: that excerpt,
+that chat turn or that reading. In your Boat Chat instructions only the lines
+that hold it are replaced, up to three together. The same happens when escapes
+are nested too deeply to read. The selectors, joiners and keycap marks of emoji,
+and a no-break or thin space between a number and its unit, are not treated as
+hidden. In the
+second step no exception applies: a power reading such as `1,200 W` or a public
+four-part number after `version` also withholds the string.
 
 Boat names (yours, AIS targets and places) are also found with accents, `ß` or
 ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known
 position are found with a line break or tab inside them, and IP and MAC addresses
-with one after a dot, colon or hyphen.
+with one after a dot, colon, underscore or hyphen.
 
 Positions are recognised in these forms, in either order, on one line or the next:
 
 - signed decimal degrees, with a point or a comma;
-- degrees with a hemisphere letter before or after;
-- degrees and minutes, with or without seconds or a degree mark;
-- NMEA `ddmm.m` with a paired N/S and E/W value, and `ddmm.mm` or finer with its
-  own hemisphere letter;
-- latitude and longitude labels and keys, and a label above its value;
-- `geo:` addresses and common map links, including `!1d` to `!4d`;
+- degrees with a hemisphere letter before or after; with two decimals or fewer and
+  a comma between, or the letter first, the letters must be capitals;
+- degrees and minutes, with or without seconds or a degree mark, and joined by
+  hyphens (`48-07.4N`, `48-07-24N`);
+- NMEA `ddmm.m` with a paired N/S and E/W value; a lone half needs `ddmm.mm` N or
+  S, or `dddmm.mm` E or W, in capitals;
+- latitude and longitude labels, keys and XML elements, a label above its value,
+  and “latitude is”, “of”, “at” or “(” before the number;
+- `geo:` addresses and common map links, including `!1d` to `!4d`, `#map=`,
+  `centerx:`/`centery:` and `cp=a~b`;
 - plus codes, and Maidenhead squares that are labelled as such.
 
 A half with a label or a hemisphere letter takes a bare signed partner with it,
@@ -803,17 +813,20 @@ across at most two line breaks. A number equal to the boat's known position is
 withheld on its own.
 
 Some limits: a value disguised in another way (look-alike letters, spelling it
-out, other encodings such as Base64) is not recognised. Neither is a position
-other than the boat's known one broken inside a number by a line break or tab, an
-address broken anywhere but after a dot, colon or hyphen or broken twice, bare
-number columns in a table (unless they equal the known position), whole degrees
-without a mark, unlabelled grid squares, UTM and other grids, or positions
-described in words. A west longitude under 10 degrees written alone with three
-comma decimals, such as `5,123 W`, reads as watts unless it equals the boat's
-known position.
-Some over-hiding remains: two numbers such as `3.5/1` can read as a position,
-and from 10,000 up a power figure written with a comma, such as `12,345 W`, is
-withheld from free text. A reading with its unit in a field of its own stays.
+out, other encodings such as Base64) is not recognised, and neither is a name
+hidden by two different invisible characters used differently before and inside
+it. Positions are not recognised as whole degrees without a mark, `4807N`,
+`x:`/`y:` keys, halves split by `|`, bare number columns in tables (unless they
+equal the known position), unlabelled grid squares, UTM and other grids, or
+words. A position other than the boat's own broken inside a number by a line
+break, and an IPv6 address or `*.ts.net` name broken by one, can pass. So can an
+address broken twice or broken before its separator. A west longitude under 10
+degrees written alone with three comma decimals, such as `5,123 W`, reads as
+watts unless it equals the boat's known position.
+Some over-hiding remains: short lists such as `[1,2.5]` or `1,2,3`, two numbers
+such as `3.5/1`, a commit ID of twelve hex digits, and from 10,000 up a power
+figure written with a comma, such as `12,345 W`, are withheld from free text. A
+reading with its unit in a field of its own stays.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.

@@ -216,39 +216,31 @@ service was contacted in testing. **Rolling back brings the problem back.**
 - **Hosted document search.** Hidden details are removed before passages are
   matched and ranked, and the boat facts file is not searched. Results for a
   hosted service can come in a different order, and a search for a fact may
-  return nothing; the boat overview lookup still gives the permitted fields. A
-  model on the boat computer is not affected.
-- **Accented names and degree signs.** In 0.21.1 to 0.22.0, an accented boat name in
-  `boat_facts.json`, or a position written there with a degree sign, could reach
-  a hosted service. Ordinary text is still redacted word by word. Text that
-  holds a written-out escape (`\u00e9`, `\x41`, `&#65;`, `%41`, `\n`) or a
-  character that does not show is now withheld whole (that excerpt, chat turn or
-  reading) when a private value can be read in it, so more can be hidden than
-  before. In such text a power reading such as `1,200 W`, a version number or a
-  short list such as `[1,2.5]` counts too. Text without a private value, such as
-  `C:\new`, is sent as written.
-- **Positions.** 0.22.0 and earlier could send half of a position written as
-  `N48.12345, -123.45678`, or with comma decimals such as `37,123 N,
-  122,345 W`, or all of one in some other formats (NMEA, degree signs, JSON
-  keys, some map links, labelled grid squares). Both halves are now withheld, and
-  a number beside a withheld position goes with it, so an unrelated number can
-  be hidden too. Boat names, call signs, MMSIs and the boat's known position
-  are also found with a line break or tab inside them, and an IP or MAC address
-  broken after a dot, colon or hyphen. Ordinary readings such as `1,200 W` stay;
-  in free text, `12,345 W` and larger written with a comma are withheld as a
-  possible longitude, while a reading with its own unit field stays.
+  return nothing; the boat overview lookup still gives the permitted fields. If
+  the search fails, the answer is given without documents. A model on the boat
+  computer is not affected.
+- **Hidden characters.** Text that holds a written-out escape (`\u00e9`, `%41`,
+  `\n`) or a character that does not show is checked again with it decoded, and
+  withheld whole (that excerpt, chat turn or reading) when a private value can be
+  read there. Your Boat Chat instructions are checked line by line. Emoji are
+  ordinary text, and a short boat name is matched only as a word.
+- **Positions.** 0.22.0 and earlier could send all or half of a position in many
+  formats, including two decimals with a hemisphere letter, degrees joined by
+  hyphens, some map links and XML. They are now withheld, and a number beside a
+  withheld position goes with it, so an unrelated number can be hidden too. So
+  are short lists such as `[1,2.5]`, as before. Ordinary readings such as
+  `1,200 W` stay; in free text, `12,345 W` and larger written with a comma are
+  withheld as a possible longitude.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
   the three allowed in an answer.
 - **Network details.** A hosted service no longer gets hotspot names from Home
-  Assistant, or IP addresses, MAC addresses and `*.ts.net` names from your
-  question, earlier turns, names, lookup results or documents. Times, NMEA PGNs
-  and readings are kept. A four-part number is kept as a version only right after
-  `version` or `v` and only when it is not a private, loopback,
-  link-local or Tailscale address,
-  so others can be removed by mistake. No filter catches everything. A state that only holds an
-  address, such as one with a port, is withheld too.
+  Assistant, or IP addresses, MAC addresses (also written as twelve hex digits or
+  with `_`) and `*.ts.net` names from your question, earlier turns, names, lookup
+  results or documents. Entity IDs that hold one get stand-in IDs that still work.
+  Commit IDs, serial numbers and four-part version numbers of the same shapes can
+  be removed by mistake. No filter catches everything.
 - **Control Panel settings file.** The panel no longer waits forever if the Boat
   Chat settings override file has been replaced by a pipe (a FIFO); it refuses
   it, as it does a link or a device. A hard-linked override is still read, and
@@ -260,7 +252,8 @@ service was contacted in testing. **Rolling back brings the problem back.**
   `python3 tests/test_agent_filter_privacy.py`,
   `python3 tests/test_agent_view_privacy.py`,
   `python3 tests/test_position_formats.py` (its positions are made up and marked
-  for the public-tree check), `python3 tests/test_privacy_differential.py` and
+  for the public-tree check), `python3 tests/test_privacy_differential.py`,
+  `python3 tests/test_release_blockers.py` and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 
