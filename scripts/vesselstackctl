@@ -2145,12 +2145,19 @@ panel = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = panel
 spec.loader.exec_module(panel)
 action, path, copy = sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
-if action == "save":
-    try:
-        copy.write_text(panel._read_nofollow(path)[0])
-    except FileNotFoundError:
-        pass
-elif copy.is_file():
+def own_text():  # checked here: the reader of the panel may accept a second name
+    text, info = panel._read_nofollow(path)
+    if info.st_nlink > 1:
+        sys.exit("%s has a second name; it was left alone." % path)
+    return text
+try:
+    if action == "save":
+        copy.write_text(own_text())
+    elif copy.is_file():
+        own_text()
+except FileNotFoundError:
+    pass
+if action != "save" and copy.is_file():
     panel.replace_in_service_dir(path, copy.read_text())' \
         "$ROOT/control-panel/app.py" "$1" "$VESSELSTACK_DATA/boat-chat/boat-chat.env" "$lookups_copy/override"
 }

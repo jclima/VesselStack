@@ -722,6 +722,37 @@ for planted in hardlink fifo; do
     cmp -s "$T/canary-before" "$T/canary" || fail "$planted swapped in: root wrote through it"
     rm "$override"
 done
+# The same where the panel's reader accepts a second name: root still neither copies nor replaces such a file.
+cp "$ROOT/control-panel/app.py" "$T/panel-app"
+sed -i 's/ or info\.st_nlink > 1:  # 0: replaced since it was opened/:/' "$ROOT/control-panel/app.py"
+if cmp -s "$T/panel-app" "$ROOT/control-panel/app.py"; then
+    grep -q 'st_nlink > 1' "$ROOT/control-panel/app.py" && fail "the reader's check could not be taken out"
+fi
+lookups_files() {  # $1: save or restore
+    bash -c 'set -euo pipefail
+        eval "$(sed -n "/^mcp_lookups_files() {/,/^}/p" "$1")"
+        ROOT=$2 VESSELSTACK_DATA=$3 lookups_copy=$4
+        mcp_lookups_files "$5"' _ "$REPO_ROOT/scripts/vesselstackctl" "$ROOT" "$DATA" "$T/copy" "$1" > "$T/out" 2>&1
+}
+cp "$T/before-lookups" "$ROOT/config/boat-chat.env"
+mkdir -p "$T/copy"
+cp "$T/canary-before" "$T/canary"
+ln "$T/canary" "$override"
+if lookups_files save; then fail "saved a file with a second name"; fi
+said "second name"
+[ ! -e "$T/copy/override" ] || fail "copied a file with a second name"
+echo 'BOAT_CHAT_AGENT_TOOLS=off' > "$T/copy/override"
+cp "$T/before-lookups" "$T/copy/config"
+if lookups_files restore; then fail "replaced a file with a second name"; fi
+said "second name"
+[ "$(stat -c %h "$override")" = 2 ] && cmp -s "$T/canary-before" "$T/canary" || fail "a file with a second name was touched"
+rm "$override"
+cp "$T/override" "$override"
+FAKE_PLANT="$T/canary" FAKE_PLANT_AS=hardlink FAKE_NO_SOCKET=1 refused agent-mcp enable --with-lookups
+said "Boat lookups setting"
+[ "$(stat -c %h "$override")" = 2 ] && cmp -s "$T/canary-before" "$T/canary" || fail "root replaced a file with a second name"
+rm "$override"
+cp "$T/panel-app" "$ROOT/control-panel/app.py"
 cp "$T/before-lookups" "$ROOT/config/boat-chat.env"
 ok agent-mcp enable --with-lookups
 said "Boat lookups is now on (read)"
