@@ -132,6 +132,12 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Unreleased
+
+[Connected AI apps](BOAT_CHAT.md#connect-your-own-ai-app) are off after the
+update. If you turn them on, run `sudo vesselstackctl agent-mcp disable` before
+you go back to an older release.
+
 ### Upgrading to 0.22.1
 
 0.22.1 fixes what Boat Chat could send to an online AI service. Read the

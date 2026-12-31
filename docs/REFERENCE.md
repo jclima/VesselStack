@@ -938,7 +938,7 @@ nano vesselstack.env
 | `BOAT_CHAT_AGENT_TOOLS` | Version 0.21.1. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | No longer used from 0.22.0. Still accepted, with no effect; the installer prints a notice when it is `on`. Allow each heater under [Allowed heaters](BOAT_CHAT.md#allowed-heaters). 0.21.1 used it to permit heater approvals |
-| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connecting your own AI app](../README.md#connecting-your-own-ai-app-unreleased) |
+| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connect your own AI app](BOAT_CHAT.md#connect-your-own-ai-app) |
 
 Connected AI apps, command line (run with `sudo vesselstackctl`):
 
@@ -951,6 +951,9 @@ Connected AI apps, command line (run with `sudo vesselstackctl`):
 | `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
 
 `logs mcp` shows the service's log.
+
+`agent-mcp enable` also takes `--with-lookups`, which raises Boat lookups to the level asked for and agrees to nothing
+for any AI service.
 
 Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.22.0. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 | `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |
@@ -2487,6 +2490,56 @@ automatically. By hand: `sudo tailscale serve --https=8780 off`, delete the `CON
 or the `.ts.net:8780` entry from `/opt/vesselstack/config/control-panel.env`, set `REMOTE_ACCESS=off` in
 `/opt/vesselstack/config/vesselstack.env`, `sudo systemctl restart vesselstack-control-panel.service`, and
 (if you want the boat off the tailnet) `sudo tailscale down`.
+
+### Connected AI apps: operator details
+
+Unreleased. The owner steps are in [Connect your own AI app](BOAT_CHAT.md#connect-your-own-ai-app).
+
+- **Installed, not started.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only),
+  `vesselstack-agent-mcp.service` and `vesselstack-agent-mcp.socket`, the account `vesselstack-agent` with no other
+  group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of apps. Nothing new is
+  downloaded.
+- **Switch.** The installer and updates keep the mode, keys, address and host names, and never enable, stop or restart
+  the socket. From 0.22.1 or earlier it stays off. The installer removes the unit's socket settings from
+  `config/boat-chat.env`, which would otherwise override them. With the mode off, port 8791 is not used.
+- **Publishing.** `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`. If anything else uses
+  the port, `enable` refuses. Only the handler recorded in `/var/lib/vesselstack/agent-mcp-serve` is removed. The
+  intent is recorded first, so `disable` or `enable` can finish after a power cut. A failed or interrupted `enable`
+  puts the earlier state back and says what is left if it cannot.
+- **Port.** systemd holds `127.0.0.1:8791` and hands it to the adapter, which may create Unix sockets only. A crashed,
+  restarting or stopped adapter leaves the port held. Neither unit has a start or trigger limit; a failing adapter is
+  retried every 10 seconds. The socket starts before `tailscaled`.
+- **Stops, backups and restore.** `stop`, `restart` and backups stop the adapter with Boat Chat and bring it back.
+  A request made meanwhile starts it again. A restore writes this computer's adapter account number into Boat Chat's
+  unit. After `remote disable`, or a restore that rolled back, the mode stays on without a tailnet address: `status`
+  shows local only and, if the port is not held, says to run `enable` again.
+- **Keys.** Stored as digests. `access strict`, any change or removal of the Control Panel passphrase or boat code, a
+  restore and uninstall remove them. While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists, no key
+  works and none can be added; the next changing command or a Control Panel start finishes the removal, and
+  `sudo vesselstackctl agent client revoke --all` does it at once. A command whose removal failed says so and exits
+  non-zero (5 for `passphrase`).
+- **Control Panel.** Turning on or widening access and adding an app need sign-in, a same-origin `Origin` header, the
+  secure Control Panel or a browser on the boat computer, and the passphrase. Turning off and removing need an
+  `Origin` header and a connection that may approve changes. The panel does not log or store a new key.
+- **Lookups.** A connected app is always a hosted caller, also when Boat Chat's model is on the boat. The stricter of
+  the app setting and Boat lookups is checked on every request. Document search uses full text only. A sensor or switch
+  whose id would be redacted gets a stand-in id for that app, for one hour after it was last shown; a Boat Chat restart
+  forgets them. Refused proposals count toward the limit.
+- **Clock and protocol.** Key expiry never counts time backwards; after the clock was set wrong, remove all apps.
+  Protocol versions `2025-11-25` and `2025-06-18`. A request body is at most 64 KiB; it may be chunked, without
+  trailers.
+- **Capacity.** Connections that have not signed in are capped apart, and the oldest makes way for a new one. Lookups
+  wait a few seconds for a free place. Two run at once, so several asked together succeed only while each takes about
+  2 seconds or less. Apps use the change service one request at a time, and their slow sources do not pause Boat
+  Chat's own lookups. The setup wizard does not set connected apps.
+- **Verify.** In a checkout: `tests/run-python.sh -k test_agent_mcp`, `-k test_agent_tools_socket`,
+  `node tests/test_control_panel_ui.cjs`, and `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container
+  with no network. These use a stand-in systemd and Tailscale. `tests/test-agent-mcp-linux.sh` runs the services under
+  separate accounts with a stand-in Home Assistant and Signal K. `tests/test-agent-mcp-systemd.sh` checks the units on
+  a real systemd in a throwaway machine; CI is set up to run it, and **it has not run yet**.
+- **A second hard link.** The Control Panel and Boat Chat read a saved-settings override that has a second hard link,
+  but `agent-mcp status` reports Boat lookups as off and `enable --with-lookups` changes nothing. Remove the extra
+  link. A failed `enable --with-lookups` puts the saved settings back, or says that it could not.
 
 ## Network security
 

@@ -1,6 +1,6 @@
 # Boat Chat AI agents: design
 
-Date: 2026-12-23. Status: approved by the owner on 2026-12-23. Slice 1 is in the unreleased code; later slices are not built. Designed against VesselStack 0.19.1. No release contains any of it yet. For how slice 1 behaves, see [Boat Chat](../../BOAT_CHAT.md#ai-services-and-boat-lookups); where this design differs, the code and that page are right.
+Date: 2026-12-23. Status: approved by the owner on 2026-12-23. Slice 1 is in the unreleased code. Local connected apps (slice 3) are built, not released and not tried on real hardware; slices 4 to 6 are not built. Designed against VesselStack 0.19.1. No release contains any of it yet. For how slice 1 behaves, see [Boat Chat](../../BOAT_CHAT.md#ai-services-and-boat-lookups); where this design differs, the code and that page are right.
 
 Points I could not confirm are marked "unverified". Model names and prices come from the gateway listings captured on 2026-12-23, plus the direct checks noted in section 7.
 
@@ -27,7 +27,7 @@ Points I could not confirm are marked "unverified". Model names and prices come 
 
 ## 2. Support matrix
 
-Status is one of: planned (with its slice), answer-only, or not supported. Planned means the boat tools are not available in that mode yet. The OpenAI, Vercel, Ollama, Codex CLI and Claude CLI providers already answer without tools today. From slice 1, `claude_cli` needs an Anthropic API key, or Claude Code already set up for Amazon Bedrock or Google Cloud (section 12).
+Status is one of: built, planned (with its slice), answer-only, or not supported. Planned means the boat tools are not available in that mode yet. The OpenAI, Vercel, Ollama, Codex CLI and Claude CLI providers already answer without tools today. From slice 1, `claude_cli` needs an Anthropic API key, or Claude Code already set up for Amazon Bedrock or Google Cloud (section 12).
 
 | AI | Mode | Status | Sign-in | Cost basis | What leaves the boat | Exposure |
 |---|---|---|---|---|---|---|
@@ -37,7 +37,7 @@ Status is one of: planned (with its slice), answer-only, or not supported. Plann
 | Any of ~10 curated | M1 OpenRouter or Vercel key | Planned (slice 1) | Paste key, Test | Per token, one bill | Same, plus the gateway sees it | Outbound only |
 | Ollama | M1 | Planned (slice 1) | None | Free | Nothing if local | None |
 | Bedrock, Google direct | M1 | Answer-only | As today | Per token | As today | Outbound only |
-| Claude Code, Codex on a laptop | M2 local | Planned (slice 3) | Vendor app sign-in, plus a VesselStack client token | Owner's plan or key | Tool results to that vendor | Tailnet HTTPS only |
+| Claude Code, Codex on a laptop | M2 local | Built (slice 3), not released. Not tried on real hardware or with a real app. | Vendor app sign-in, plus a VesselStack client token | Owner's plan or key | Tool results to that vendor | Tailnet HTTPS only |
 | Claude Desktop local config | M2 local | Planned (slice 3). Unverified. | Same, via a stdio bridge | Owner's plan | Same | Tailnet only |
 | ChatGPT web | M2 tunnel | Planned (slice 5) | ChatGPT custom MCP, a Platform tunnel, and OAuth to the boat | Owner's plan | Same | Outbound-only tunnel from the Pi |
 | Claude web, mobile, Desktop connectors | M2 public | Planned (slice 5) | OAuth to the boat | Owner's plan (Free allows one custom connector) | Same | Public HTTPS on 443, opt-in, off by default |

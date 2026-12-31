@@ -924,60 +924,34 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **No heater is allowed** until you choose it under [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters), new in 0.22.0. If the service stops, a heater it runs should turn off within about 4 minutes, if Home Assistant is running. Check that it has. You get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and, without a permit, tells the switch to turn off whenever it reads on, while Home Assistant is running and the automation is enabled and unchanged. A heater restored from a backup gets no permit until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.22.0](CHANGELOG.md#heater-safety): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
 - **The proposal store and root.** [New in 0.22.0](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
 - **Owner-data import and approved changes.** Boat Chat and Telegram pause while owner data is copied, then start again even after a failure. If the approved agent-write service was already active, a failed copy starts it before the chat services. An inactive service stays inactive. Verify the order with the installer test suite.
-- **Connected-app test wording.** The tools socket test now expects the "may have been sent" sentence. Test only.
 - **A test that failed when run alone.** `tests/run-python.sh -k test_propose_approve_and_undo` now registers its own boat tools. Test setup only; nothing changes on a boat.
 - **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
 ### Connecting your own AI app (unreleased)
 
-An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default.
-Turn it on in the Control Panel (**Connect your AI**, **Your own AI app**) or on the command line.
+Ask about your boat from **Claude Code** or **Codex CLI** on your own computer.
+It is **off by default**. Claude Desktop, ChatGPT and websites are not supported.
+Read the [owner guide](docs/BOAT_CHAT.md#connect-your-own-ai-app) first.
 
-```bash
-sudo vesselstackctl agent-mcp enable            # read-only; --propose, --local (no tailnet), --with-lookups
-sudo vesselstackctl agent client add laptop     # shows the access key once, with the two client commands
-sudo vesselstackctl agent-mcp status
-sudo vesselstackctl agent client revoke --all
-sudo vesselstackctl agent-mcp disable
-```
+**Turn on:** in the Control Panel open **Connect your AI**, **Your own AI app**,
+or run `sudo vesselstackctl agent-mcp enable --with-lookups`. Then add each app
+with its own key. It needs Boat lookups and, for another computer, Tailscale with
+HTTPS certificates.
 
-- **Control Panel routes.** `GET /api/agent/mcp` needs sign-in. `POST /api/agent/mcp/add` and turning access on
-  (`/switch` to `read` or `propose`) need sign-in, a same-origin `Origin` header, the trusted secure Control Panel or
-  a browser on the boat computer, and your passphrase (boat code). `/revoke` and turning off need an `Origin` header
-  and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
-  Changing the Control Panel passphrase now removes every connected app; if that fails, the change stands and you
-  are told how to remove them.
-- **Control Panel section.** **Connect your AI** gains **Your own AI app**, below **Changes**: what leaves the boat
-  and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
-  each with its created, expiry and last-used times, **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude
-  Code and Codex commands that keep it out of your shell history, and is cleared when you leave the page. A session that ends also clears it. Claude
-  Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
-  15 minutes and is approved on the boat, not from away.
-- **Saved settings are not followed through links.** A failed `enable --with-lookups` puts Boat Chat's saved settings
-  back without following a link its service account may have planted; if it cannot, it says so. The Control Panel
-  refuses a link or anything but a plain file there, and never waits on a FIFO. A file with a second hard link is
-  read, and saving leaves the other name unchanged, as in 0.22.1. `vesselstackctl agent-mcp` is stricter with such a
-  file: it reads Boat lookups as off, and `enable --with-lookups` changes nothing. Remove the extra link. The
-  adapter's own files must be plain files with one name.
-- **Turning Boat lookups on for apps.** No AI service needs to be saved. `agent-mcp enable --with-lookups`, or the
-  unticked box **Also turn on Boat lookups** shown when lookups are too low, raises the setting to what you asked for
-  through the normal settings path. It records agreement for no AI service, so Boat Chat's own hosted AI stays
-  paused until you agree there. Going from read to propose keeps an agreement you already gave. `disable` leaves
-  lookups on and says so. The wizard does not set connected apps.
-- **What leaves the boat.** When an app holding a key asks, the boat sends it what Boat lookups returns, within the
-  privacy limits for a cloud AI service, and the app passes that to the company behind it. Boat lookups must be on;
-  VesselStack changes that setting only when you ask it to, as below. A proposal changes nothing until you approve it. A connected app
-  follows Boat lookups but not Boat Chat's pause for lookups agreed for a different AI service: turning connected
-  apps on is its own agreement.
-- **Publishing.** Your tailnet only, `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`.
-  If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
-  `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
-  and says what is left if it cannot, including a Boat Chat that was not running before.
-- **The port is never free while the address is published.** systemd holds `127.0.0.1:8791`
-  (`vesselstack-agent-mcp.socket`) and hands it to the adapter, which may create Unix sockets only and so cannot
-  open a TCP connection to anything. A crashed, restarting or stopped adapter leaves the port held: a client waits
-  or times out and never reaches another program. Neither unit has a start or trigger limit, because hitting one
-  would close the socket; a failing adapter is retried every 10 seconds. The socket starts before `tailscaled`.
+**What leaves the boat:** what Boat lookups returns, through the app to the AI
+company behind it, under that company's terms and retention. The 0.22.1 privacy
+filter applies, and [no filter catches everything](CHANGELOG.md#limits). See
+[what leaves the boat](docs/BOAT_CHAT.md#what-a-connected-app-receives).
+
+**Limits:** a proposal changes nothing until you approve it, and expires after 15
+minutes. No heater is allowed by default. Keep the app's permission prompts on.
+Not tried on a real Pi, tailnet, AI app or heater.
+
+**Operational impact:** one more service and port 8791. It is off after updating from
+0.22.1 or earlier, and later updates keep your choice.
+[Operator details](docs/REFERENCE.md#connected-ai-apps-operator-details) cover
+publishing, keys and tests. Turning off and uninstall:
+
 - **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet handler and
   confirm it is gone before the port is given back. If that cannot be confirmed the port stays held, the mode is
   off everywhere, no key is changed, the command exits non-zero and names what to run:
@@ -986,75 +960,17 @@ sudo vesselstackctl agent-mcp disable
   keys first: if Tailscale cannot be asked it warns and gives the port back (the keys work nowhere), and if the
   handler is known to be still there it keeps the two units, holds the port and prints the finishing command. With
   `--purge-data` the adapter's code and account are still removed; the socket needs neither and keeps the port.
-- **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
-  A failed switch that had to remove an address says so instead of saying nothing changed.
-  A failed `enable` never publishes or keeps an address the socket does not hold.
-- **Interrupted publishing and renames.** The intent is recorded before `tailscale serve`, so `disable` or `enable`
-  can finish after a power cut. After a tailnet rename, `enable` removes the old handler and publishes the new name.
-  If Tailscale will not remove it: rename the machine back in the Tailscale admin console, run
-  `sudo vesselstackctl agent-mcp disable`, then rename again. This was tested with a stand-in, not a real rename.
-- **Restore** also writes this computer's adapter account number into Boat Chat's unit, not the backup's.
-- **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
-  backup leaves a service that was not running stopped. The socket stays up, so a request made meanwhile starts the
-  adapter again; with Boat Chat stopped it can only answer with an error. After `remote disable`, or a restore that
-  rolled back, the mode stays on without a tailnet address: `status` then shows it as local only,
-  and, when the port is no longer held, says to run `enable` again.
-- **When keys stop working.** `access strict`, any change or removal of the Control Panel passphrase or boat code
-  (the panel, `passphrase set|set-hash|clear|generate`, `access`), a restore (which also leaves connected apps off)
-  and uninstall remove the keys. `remote disable` removes the tailnet address. Backups never hold keys.
-- **A removal that did not finish.** While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists no key
-  works and none can be added. The next `vesselstackctl` command that changes something, or the Control Panel
-  starting, finishes it; `sudo vesselstackctl agent client revoke --all` does it at once. The passphrase change
-  stands either way; a command whose removal failed says so and exits non-zero (5 for `passphrase`). Boat Chat's own
-  passphrase alone removes nothing. `passphrase set-hash` with `--if-unset` before the scope no longer crashes after
-  storing.
-- **Updates.** An update keeps the mode, the keys and the address. Updating from 0.22.1 or earlier, it stays off.
 - **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
   `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted
   folder, and exits non-zero if something could not be removed. `agent client` commands do not follow a symlinked
   store either.
-- **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
-  `vesselstack-agent-mcp.service` and `vesselstack-agent-mcp.socket`, not enabled and not started, its own account `vesselstack-agent` with no other
-  group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of connected apps. Nothing new is downloaded.
-- **Switch.** `AGENT_MCP_MODE` is `off` until `agent-mcp enable`. The installer keeps the installed value, ignores the one in its input file,
-  and never enables, stops or restarts the socket, so a reinstall keeps the port held. It removes the unit's socket settings from `config/boat-chat.env`, which would
-  otherwise override them. A reinstall or update keeps the mode, the list of apps and the host names.
-- **A connected app is always treated as a hosted service**, also when Boat Chat's own model runs on the boat. Lookup
-  results and lookup errors sent to it go through the 0.22.1 privacy filter. The limits of that filter apply here
-  too. Instructions and tool descriptions are fixed text shipped with VesselStack.
-- **Stand-in ids.** A sensor or switch whose id would be redacted is listed under a stand-in id. It works for the same
-  app for one hour after it was last shown. An unknown or expired one is refused: list the entities again. Stand-in ids
-  are not stored, so a Boat Chat restart forgets them. Their numbers then start at a random point, so an old one is
-  almost always refused, but this is not guaranteed.
-- **Refused proposals count.** A sensor or switch that cannot be used gets one reply, whether it exists or not, and
-  counts toward the limit of 3 proposals in 15 minutes and 6 in an hour, shared by all apps.
-- **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
-  lookups setting: the stricter of the two is checked on every request, so **Read** there means no proposals.
-  Document search uses full text only and never loads the optional embedding model. InfluxDB queries end by the
-  call's time limit, and a partial reply is an error. A proposal whose outcome is unknown is reported as "may have
-  been sent": check the Control Panel before asking again. Token expiry never counts time backwards; after the
-  boat's clock was set wrong, removing all connected apps clears that.
-- **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
-  account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
-- **Limits.** Connections that have not signed in are capped apart, and the oldest makes way for a new one.
-  Lookups wait a few seconds for a free place. A request body may be chunked (64 KiB, no trailers). Protocol
-  versions `2025-11-25` and `2025-06-18` are offered. Connected apps use the change service one request at a
-  time, and their slow sources do not pause Boat Chat's own lookups. Two lookups run at once, so several
-  asked together succeed only while each takes about 2 seconds or less.
-- **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
-  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps),
-  `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and
-  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network (it includes the Control
-  Panel routes against the real controller). It uses the real
-  controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet. `tests/test-agent-mcp-linux.sh` runs the adapter, Boat
-  Chat and the change service under separate accounts with a stand-in Home Assistant and Signal K. CI runs both.
-  `tests/test-agent-mcp-systemd.sh` (root, `VESSELSTACK_SYSTEMD_AGENT_MCP_TEST=true`, a throwaway Linux machine)
-  is written to check on a real systemd that the units verify, the socket holds the port through `kill -9`, quick
-  failures and missing code, the adapter cannot open TCP or read `config/` or the data folder, and Boat Chat's unit
-  starts without the adapter's group. CI is set up to run it; **it has not run yet**, so none of this is proven.
-- **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
-  remove the handler with `sudo tailscale serve --https=8791 off` and the service with
-  `sudo systemctl disable --now vesselstack-agent-mcp.socket vesselstack-agent-mcp.service`.
+
+**Verify:** `sudo vesselstackctl agent-mcp status` and
+`sudo vesselstackctl doctor`.
+
+**Rollback:** run `sudo vesselstackctl agent-mcp disable` **before** installing an
+older release. See
+[going back](docs/BOAT_CHAT.md#go-back-to-an-older-release).
 
 ## What it looks like
 
