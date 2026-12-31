@@ -437,6 +437,7 @@ _EMOJI_KEYCAP_RE = re.compile("(?<=[0-9#*])\ufe0f\u20e3")
 _SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
 # Set while any copy of step 2 is read: no exemption (power, version number, short list) applies to a copy.
 _COPY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_copy_match", default=False)
+_NO_POWER: contextvars.ContextVar[bool] = contextvars.ContextVar("no_power", default=False)
 # Set while the spelt-out copy is read: only names are looked for there.
 _NAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_names_only", default=False)
 # One real line break or tab inside a value.
@@ -574,9 +575,15 @@ def _agent_guard(plain: Callable[[str], str], text: str) -> str:
     A step 1 replacement that ate an escape or an unseen character cut through something hidden.
     """
     out = plain(text)
-    if out != text and _hidden_marks(out) != _hidden_marks(text):
+    if (out == text or _hidden_marks(out) == _hidden_marks(text)) and not _agent_hides(plain, out):
+        return out
+    if _NO_POWER.get() or not _WATTS_RE.search(text):
         return "[withheld]"
-    return "[withheld]" if _agent_hides(plain, out) else out
+    token = _NO_POWER.set(True)  # once more with "1,200 W" read as a position: only the reading may have to go
+    try:
+        return _agent_guard(plain, text)
+    finally:
+        _NO_POWER.reset(token)
 
 
 def _agent_hides(plain: Callable[[str], str], text: str) -> bool:
@@ -707,7 +714,7 @@ _WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3}) ?W")
 def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
     """Power readings set aside, so that no coordinate pattern sees them."""
     held: list[str] = []
-    if _COPY.get():
+    if _COPY.get() or _NO_POWER.get():
         return text, held
 
     def alone(index: int) -> bool:  # nothing there that would make it part of a longer word or number

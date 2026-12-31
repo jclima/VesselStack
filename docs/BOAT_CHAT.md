@@ -786,9 +786,11 @@ are nested too deeply to read. The selectors, joiners and keycap marks of emoji
 are not treated as hidden. Nor does a number merely beside a no-break or thin
 space withhold the string, but the string is still withheld if a private value or
 position can be read across the space. Where an escape or another hidden
-character is present, no exception applies in the second step: where the first
-step keeps a power reading such as `1,200 W`, that reading or a public four-part
-number after `version` also withholds the string.
+character is present, no exception applies in the second step: a public
+four-part number after `version` withholds the string, and a power reading such
+as `1,200 W` is read once more as a position, so only the reading is removed
+unless something private is found too. A reading written directly after a
+written-out break such as `\n` can still withhold the string.
 
 Boat names (yours, AIS targets and places) are also found with accents, `ß` or
 ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known

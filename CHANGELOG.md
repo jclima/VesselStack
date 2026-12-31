@@ -85,6 +85,9 @@ board.
   a private value or position can be read across the space. Looked-up readings are
   unaffected,
   including a reading that carries its unit in a field of its own.
+- Where a string holds a hidden character or written-out escape (`&amp;`, `%20`,
+  a byte-order mark) and also a reading such as `1,200 W`, only the reading goes,
+  unless something private is found too.
 - A no-break or thin space is not counted as a hidden character by itself; one
   beside `v` or `version` can still withhold or redact a version number.
   Decimals before `W` are no longer exempt as power, so a reading such as

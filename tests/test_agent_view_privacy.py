@@ -120,8 +120,14 @@ class ViewTests(registration.Registered):
                 text = rng.choice([" ", "; ", " | ", "\\n", "\\t", "\r\n", "\n"]).join(rng.choice(pieces) for _ in range(rng.randint(1, 5)))
                 clean = app._agent_strict_text(app._agent_scrub_text(text, seed, False))
                 # A power reading or a version number is let through only where nothing is hidden.
-                exempted = "1,250 W" in text or "version 2.14.3.1" in text
-                self.assertIn(clean, (text, "[withheld]") if exempted else (text,), repr(text))
+                allowed = [text]
+                if "1,250 W" in text:  # where something is hidden, only the reading goes
+                    # A text that loses a span is also returned in composed (NFC) form.
+                    allowed.append(unicodedata.normalize("NFC", text.replace("1,250 W", "[location withheld]")))
+                # After a written-out break the number is glued to a letter until decoded, so the whole text goes.
+                if "\\n1,250 W" in text or "\\t1,250 W" in text or "version 2.14.3.1" in text:
+                    allowed.append("[withheld]")
+                self.assertIn(clean, allowed, repr(text))
 
     def test_random_wrappings_never_survive(self):
         def written(char):
@@ -283,7 +289,9 @@ class HiddenLineTests(registration.Registered):
         with boat():
             for text in ("version " + public, "1,200 W"):
                 self.assertEqual(text, scrub(text), repr(text))
-                self.assertEqual("[withheld]", scrub(text + " caf\u00e9\u200b"), repr(text))
+            self.assertEqual("[withheld]", scrub("version " + public + " caf\u00e9\u200b"))
+            # Beside a hidden character a reading is read again as a position: it goes, the rest stays.
+            self.assertEqual("[location withheld] caf\u00e9\u200b", scrub("1,200 W caf\u00e9\u200b"))
             # Without the hidden character the word before would read "env", and only "version" may exempt.
             self.assertEqual("[withheld]", scrub("en\u200bv " + public))
             # A removed character can glue a word to the end of a tailnet name.
@@ -342,8 +350,8 @@ class WattsTests(registration.Registered):
             seed = app._agent_seed()
             # Power stays power in ordinary text.  In text that hides a character no exemption applies.
             self.assertEqual("a\n1,250 W and \ue0000\ue001", app._agent_scrub_text("a\n1,250 W and \ue0000\ue001", seed, False))
-            for text in ("Solar\\n1,250 W", "Solar\u200b1,250 W"):
-                self.assertEqual("[withheld]", app._agent_scrub_text(text, seed, False), repr(text))
+            self.assertEqual("[withheld]", app._agent_scrub_text("Solar\\n1,250 W", seed, False))
+            self.assertEqual("Solar\u200b[location withheld]", app._agent_scrub_text("Solar\u200b1,250 W", seed, False))
             # A longitude split by a hidden character is not passed off as power.
             clean = app._agent_scrub_text("at 37,123 N 12\u200b2,345 W", seed, False)
             self.assertNotIn("345", clean)

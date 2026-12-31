@@ -6,6 +6,7 @@ Each on every hosted path and through the real request builder with HTTP stubbed
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -142,6 +143,11 @@ def strings_of(sent: str) -> list[str]:
 
     walk(json.JSONDecoder().raw_decode(sent)[0])
     return found
+
+
+def excerpts(sent: str) -> list[str]:
+    """Each stored passage as it was sent, from the request context or a document search."""
+    return re.findall(r'excerpt\\":\\"(.*?)\\"[},]', sent)
 
 
 class ReleaseTests(answer_only.Base):
@@ -431,7 +437,7 @@ class ReleaseTests(answer_only.Base):
                                 "arguments": '{"query": "zebra"}'}]}
         return answer
 
-    def stored(self, line, known, lookups="off", bridge=False):
+    def stored(self, line, known, lookups="off", bridge=False, head=""):
         """Everything sent when a stored document holds `line`, with the real document search.
 
         `known` says where the boat's position is known from: "facts" or "request" (live Signal K only).
@@ -449,7 +455,7 @@ class ReleaseTests(answer_only.Base):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         document = Path(folder.name) / "log.md"
-        document.write_text(f"zebra {line} end\n", encoding="utf-8")
+        document.write_text(f"{head}zebra {line} end\n", encoding="utf-8")
         self.boat(BOAT_NAME=BOAT, load_boat_facts=lambda: json.loads(json.dumps(facts)),
                   get_signalk_self=lambda: signalk, load_auth_headers=lambda name: {},
                   current_ais_context=lambda limit=20: {"targets": []})
@@ -493,6 +499,40 @@ class ReleaseTests(answer_only.Base):
                 self.assertNotIn(f"note {value}", sent)
                 self.assertNotIn("zebra", self.stored(f"note {value}", "facts", bridge=True).replace(
                     "how is the zebra boat?", ""))  # the bridge sends no stored document
+
+    def test_everyday_marks_beside_a_reading_cost_only_the_reading(self):
+        # What an ordinary saved file holds: entities, a byte-order mark, a web address, a Windows path.
+        line = "pump and anchor{}checked. Generator ran at 1,200 W, battery{}13.2 V. Bilge dry"
+        for label, head, joined, spaced in (
+                ("plain", "", " ", " "), ("entity", "", " &amp; ", " "), ("no-break entity", "", " ", "&nbsp;"),
+                ("byte-order mark", "\ufeff", " ", " "), ("web address", "", " https://example.com/a%20b.pdf ", " "),
+                ("Windows path", "", " C:\\notes\\new.txt ", " "), ("soft hyphen", "", " and\u00ad ", " ")):
+            for lookups in ("off", "read"):
+                with self.subTest(label=label, lookups=lookups):
+                    sent = self.stored(line.format(joined, spaced), "facts", lookups=lookups, head=head)
+                    passages = excerpts(sent)
+                    self.assertTrue(passages)
+                    for passage in passages:
+                        self.assertIn("zebra pump and anchor", passage)
+                        self.assertIn("13.2 V. Bilge dry end", passage)
+                        self.assertNotIn("[withheld]", passage)
+
+    def test_the_second_reading_of_a_passage_keeps_hidden_private_values_back(self):
+        for value, secrets in (
+                (f"{OWN_LAT[:5]}\u200b{OWN_LAT[5:]}, -{OWN_LON}", (OWN_LAT[5:], OWN_LON)),
+                (f"{OWN_LAT}&nbsp;-{OWN_LON}", (OWN_LAT, OWN_LON)),
+                (f"MMSI {MMSI[:3]}\u00ad{MMSI[3:]}", (MMSI[3:],)),
+                (f"MMSI {MMSI[:6]}&#8203;{MMSI[6:]}", (MMSI[:6],)),
+                (BOAT.replace(" ", "\u200b "), tuple(BOAT.split()))):
+            for text in (f"{value} and 1,200 W kiwi", f"1,200 W &amp; {value} kiwi"):
+                for lookups in ("off", "read"):
+                    with self.subTest(value=value, text=text, lookups=lookups):
+                        sent = self.stored(text, "facts", lookups=lookups)
+                        passages = "\n".join(excerpts(sent))
+                        for secret in secrets:
+                            self.assertNotIn(secret, passages)
+                            if secret[-1].isdigit():
+                                self.assertNotIn(secret, sent)
 
     def test_a_wrapped_value_beside_a_withheld_line(self):
         self.seeded()

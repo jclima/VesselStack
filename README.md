@@ -229,7 +229,9 @@ service was contacted in testing. **Rolling back brings the problem back.**
   formats, including two decimals with a hemisphere letter, degrees joined by
   hyphens, some map links and XML. They are now withheld, and a number beside a
   withheld position goes with it, so an unrelated number can be hidden too. So
-  are short lists such as `[1,2.5]`, as before. A reading such as `1,200 W` in
+  are short lists such as `[1,2.5]`, as before. Where a string holds a hidden
+  character or written-out escape and also a reading such as `1,200 W`, only the
+  reading goes, unless something private is found too. A reading such as `1,200 W` in
   ordinary text is withheld as in 0.22.0 wherever 0.22.0 withheld it (your
   question, earlier turns, other text in an answer without lookups, Telegram);
   only the reading goes. A number merely beside a no-break or thin space does not
