@@ -927,6 +927,7 @@ sudo vesselstackctl agent-mcp disable
   handler is known to be still there it keeps the two units, holds the port and prints the finishing command. With
   `--purge-data` the adapter's code and account are still removed; the socket needs neither and keeps the port.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
+  A failed switch that had to remove an address says so instead of saying nothing changed.
   A failed `enable` never publishes or keeps an address the socket does not hold.
 - **Interrupted publishing and renames.** The intent is recorded before `tailscale serve`, so `disable` or `enable`
   can finish after a power cut. After a tailnet rename, `enable` removes the old handler and publishes the new name.

@@ -551,6 +551,8 @@ held && [ -f "$RECORD" ] && [ "$(serve)" != '{}' ] || fail "rollback lost the po
 systemctl stop vesselstack-agent-mcp.socket
 FAKE_FAIL='restart vesselstack-chat.service' refused agent-mcp enable --propose
 said "was not held for it before"
+said "now without a tailnet address"
+unsaid "Nothing was changed"
 [ "$(serve)" = '{}' ] && [ ! -f "$RECORD" ] && [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] || fail "an address without a held port"
 echo "ok - rollback with a stopped adapter"
 

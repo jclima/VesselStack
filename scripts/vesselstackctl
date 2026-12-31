@@ -1999,7 +1999,7 @@ elif copy.is_file():
 # Puts back what mcp_enable found. Uses its locals (bash scoping). Signals are ignored meanwhile and every
 # message is allowed to fail: the terminal may be gone.
 mcp_enable_rollback() {
-    local left='' state released
+    local left='' state released=0
     trap '' INT TERM HUP PIPE
     if [ "$tried_publish" -eq 1 ]; then
         state=$(mcp_serve_state "$name:$MCP_PORT")
@@ -2051,7 +2051,6 @@ mcp_enable_rollback() {
     fi
     # The port last. A handler is published or kept only while the socket holds it.
     if [ "$old_socket" -eq 0 ]; then
-        released=0
         if mcp_recorded; then released=1; fi
         if mcp_unpublish; then
             systemctl stop "$MCP_SOCKET" >/dev/null 2>&1 || left="$left port $MCP_PORT is still held;"
@@ -2068,6 +2067,8 @@ mcp_enable_rollback() {
     if [ -z "$left" ]; then
         if [ "$old_mode" = off ]; then
             echo "Nothing was changed: connected apps are off, as before." >&2 || true
+        elif [ "$released" -eq 1 ]; then
+            echo "Connected apps are on ($old_mode), now without a tailnet address. Run enable again to publish it." >&2 || true
         else
             echo "Nothing was changed: connected apps are on ($old_mode), as before." >&2 || true
         fi
