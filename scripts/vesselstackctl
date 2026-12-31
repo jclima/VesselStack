@@ -2511,8 +2511,11 @@ mcp_restore_prepare() {
 }
 # Before a restore stops anything. The handler goes first: the restored system may have no socket unit to hold
 # the port. When that cannot be confirmed no data is served, the port stays held, no key is touched and the
-# restore does not start. Then every key is revoked and the port given back.
+# restore does not start. Then connected apps are turned off, so that a restore that fails later does not bring
+# them back, every key is revoked and the port given back.
 mcp_restore_revoke() {
+    local had=0 rc=0
+    if mcp_on || mcp_recorded || ! mcp_no_store; then had=1; fi
     if ! mcp_unpublish; then
         mcp_off_everywhere || true
         mcp_hold_and_say
@@ -2520,8 +2523,21 @@ mcp_restore_revoke() {
         echo "Then run the restore again. Nothing was restored." >&2
         return 1
     fi
+    mcp_off_everywhere || echo "WARNING: connected apps could not be turned off in Boat Chat; see the messages above." >&2
     mcp_revoke_all || return 1
-    mcp_release
+    mcp_release || rc=$?
+    [ "$had" -eq 0 ] ||
+        echo "Connected apps are off: the restore removed their tailnet address and access keys, and that stays so even if the restore fails. To use them again: sudo vesselstackctl agent-mcp enable, then add each app again." >&2
+    return "$rc"
+}
+# After a rollback put the earlier system files back. The mode was turned off before the restore changed
+# anything (mcp_restore_revoke); Boat Chat's unit and the boot links must say the same before the stack starts.
+mcp_rollback_off() {
+    ! mcp_on || return 0
+    if [ -f "$MCP_CHAT_UNIT" ] && [ ! -L "$MCP_CHAT_UNIT" ] && [ -n "$(mcp_chat_value)" ]; then
+        mcp_chat_set off || echo "WARNING: could not turn connected apps off in $MCP_CHAT_UNIT." >&2
+    fi
+    mcp_release || echo "WARNING: port $MCP_PORT could not be given back; run: sudo vesselstackctl agent-mcp disable" >&2
 }
 # mcp_delete_folder: 1 when the folder is still there.
 mcp_delete_folder() {
@@ -9989,6 +10005,7 @@ restore_reconcile_run() {
             esac
             rm -f -- "$journal/removed-units"
             if restore_systemd_running; then
+                [ "$externals_restored" -eq 0 ] || mcp_rollback_off
                 systemctl daemon-reload || {
                     restore_reconcile_fail "$journal" "systemd could not be reloaded after the rollback"
                     return 1

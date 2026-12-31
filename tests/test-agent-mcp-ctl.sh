@@ -786,6 +786,29 @@ said "Nothing was changed"
 assert_off "publish reported failure, withdrawal worked"
 echo "ok - publish reported failure"
 
+# A restore that fails after it gave the port back: connected apps stay off.
+ok agent-mcp enable
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+rm -rf "$T/restore-backups"
+# What the installer puts in place for a restore.
+install -d /usr/local/libexec/vesselstack
+cp "$REPO_ROOT/scripts/lib/restore_journal.py" /usr/local/libexec/vesselstack/
+install -d "$ROOT/scripts"
+cp "$REPO_ROOT/scripts/vesselstackctl" "$ROOT/scripts/"
+ok backup "$T/restore-backups"
+: > "$LOG"
+FAKE_FAIL='start vesselstack-chat.service' refused restore "$T"/restore-backups/*.tar.gz --yes --skip-installer --foreground
+said "previous trees were restored"
+said "Connected apps are off: the restore removed"
+[ "$(mode)" = off ] && [ "$(line)" = off ] || fail "failed restore: mode $(mode), chat unit $(line)"
+[ "$(serve)" = '{}' ] && [ ! -e "$RECORD" ] || fail "failed restore: an address is left"
+[ ! -e "$FAKE/active/vesselstack-agent-mcp.service" ] && [ ! -e "$FAKE/enabled/vesselstack-agent-mcp.socket" ] ||
+    fail "failed restore: connected apps came back"
+[ "$(http "$token")" != 503 ] || fail "failed restore: a key works"
+withdrawn_first "failed restore"
+echo "ok - failed restore"
+
 # A heater automation that cannot be removed, together with an address that may be left. The address comes first;
 # nothing is removed when it cannot be withdrawn.
 ok agent-mcp enable

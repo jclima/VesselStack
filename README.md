@@ -925,7 +925,8 @@ sudo vesselstackctl agent-mcp disable
   non-zero and says how to finish: `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`.
   A restore then does not start and keeps the keys. Uninstall removes the address first; if it cannot, it deletes
   the keys, holds the port and stops with nothing else removed, with or without `--purge-data`. Remove the address
-  as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again.
+  as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again. A restore that
+  starts and then fails leaves connected apps off and their keys removed.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
   A failed switch that had to remove an address says so instead of saying nothing changed.
   A failed `enable` never publishes or keeps an address the socket does not hold.
@@ -936,8 +937,8 @@ sudo vesselstackctl agent-mcp disable
 - **Restore** also writes this computer's adapter account number into Boat Chat's unit, not the backup's.
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
   backup leaves a service that was not running stopped. The socket stays up, so a request made meanwhile starts the
-  adapter again; with Boat Chat stopped it can only answer with an error. After `remote disable`, or a restore that
-  rolled back, the mode stays on without a tailnet address: `status` then shows it as local only,
+  adapter again; with Boat Chat stopped it can only answer with an error. After `remote disable`
+  the mode stays on without a tailnet address: `status` then shows it as local only,
   and, when the port is no longer held, says to run `enable` again.
 - **When keys stop working.** `access strict`, any change or removal of the Control Panel passphrase or boat code
   (the panel, `passphrase set|set-hash|clear|generate`, `access`), a restore (which also leaves connected apps off)

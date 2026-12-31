@@ -26,7 +26,7 @@ def function(name):
 FUNCTIONS = "\n".join(function(name) for name in (
     "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
     "mcp_serve_state_sure", "mcp_tailscale_absent", "mcp_unpublish", "mcp_rename_hint", "mcp_release",
-    "mcp_restore_revoke", "mcp_restore_prepare", "mcp_enable_rollback", "mcp_write_line",
+    "mcp_restore_revoke", "mcp_restore_prepare", "mcp_rollback_off", "mcp_enable_rollback", "mcp_write_line",
     "mcp_finish_words", "mcp_finish_hint", "mcp_mode", "mcp_on", "mcp_chat_value", "env_file_value", "set_env_key"))
 SOCKET, SERVICE = "vesselstack-agent-mcp.socket", "vesselstack-agent-mcp.service"
 RELEASED = f"systemctl disable --now {SOCKET} {SERVICE}"
@@ -107,9 +107,10 @@ class Controller(unittest.TestCase):
         self.revoke_setup()
         result = self.bash("mcp_restore_revoke")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(["tailscale serve --https=8791 off", "admin revoke-all", RELEASED],
+        self.assertEqual(["tailscale serve --https=8791 off", "mcp_off_everywhere", "admin revoke-all", RELEASED],
                          self.logged())
         self.assertFalse(self.record.exists())
+        self.assertIn("Connected apps are off", result.stderr)
 
     def test_a_restore_stops_when_the_keys_cannot_be_revoked(self):
         self.revoke_setup()
@@ -166,6 +167,18 @@ class Controller(unittest.TestCase):
         self.assertIn("mcp_hold", self.logged())
         self.assertFalse([line for line in self.logged() if SOCKET in line])
         self.assertIn("could not be put back completely", result.stderr)
+
+    def test_after_a_rollback_connected_apps_stay_off(self):
+        # The snapshot put back a chat unit from before the restore turned the mode off.
+        self.chat.write_text("Environment=BOAT_CHAT_AGENT_MCP=read\n")
+        result = self.bash('mcp_chat_set() { echo "chat $1" >> "%s"; }\nmcp_rollback_off' % self.log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(["chat off", RELEASED], self.logged())
+        text = (ROOT / "scripts/vesselstackctl").read_text()
+        run = function("restore_reconcile_run")
+        self.assertLess(run.index("restore_restore_externals \"$journal\""), run.index("mcp_rollback_off"))
+        self.assertLess(run.index("mcp_rollback_off"), run.index("systemctl daemon-reload"))
+        self.assertIn("mcp_rollback_off", text)
 
     def test_only_one_function_stops_disables_or_removes_the_socket_unit(self):
         release = function("mcp_release")
