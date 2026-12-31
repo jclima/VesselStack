@@ -8,11 +8,13 @@ import io
 import itertools
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +25,7 @@ sys.path.insert(0, str(ROOT / "boat-chat"))
 sys.path.insert(0, str(ROOT / "tests"))
 import agent_tools
 import agent_tools_socket as tools_socket
+import agent_write_client
 import app
 import test_agent_registration as registration
 
@@ -766,6 +769,272 @@ class BoatChatTests(registration.Registered):
         text = self.service("read").answer(request("describe", {"client": ONE}))["result"]["instructions"]
         self.assertLessEqual(len(text), 4000)
         self.assertIn("outside client", text)
+
+
+
+# Fictional values that the released filter must take out of anything a connected app is sent.
+BOAT = "\u00c9xample Lant\u00e9rn"  # an accented name
+HIDDEN_MMSI, HIDDEN_CALL = "999000111", "ZZ9XYZ"  # public-tree: allow (made up)
+IP = ".".join(("192", "168", "1", "7"))
+MAC = ":".join(("aa", "bb", "cc", "dd", "ee", "ff"))
+TAILNET = "boat.example-tailnet.ts.net"
+# (what a source says, what must not be in any answer)
+HOSTILE = {
+    "accented name": (BOAT, ("xample L", "antern", "ant\u00e9rn")),
+    "name without accents": ("Example Lantern", ("xample L", "antern")),
+    "name in separate accent marks": (unicodedata.normalize("NFD", BOAT), ("xample L", "ante\u0301rn")),
+    "MMSI": ("MMSI " + HIDDEN_MMSI, (HIDDEN_MMSI,)),
+    "spaced MMSI": ("999 000 111 noted", ("999 000 111",)),
+    "call sign": ("call " + HIDDEN_CALL, (HIDDEN_CALL,)),
+    "half-marked position": ("at 47.98765 N, 122.98765 today", ("47.98765", "122.98765")),
+    "NMEA position": ("fix 4807.407,N,12327.141,W", ("4807.407", "12327.141")),
+    "IP address": ("server " + IP, (IP,)),
+    "MAC address": ("adapter " + MAC, (MAC,)),
+    "tailnet name": ("open " + TAILNET, ("example-tailnet", "ts.net")),
+    "written-out call sign": (r"call ZZ9\u0058YZ", ("ZZ9", "XYZ", r"\u0058")),
+    "written-out name": (r"Exa\u006dple Lantern", ("antern", r"\u006d")),
+    "percent-encoded address": ("server " + IP.replace(".", "%2E"), ("192%2E168", IP)),
+}
+
+
+def boat_sources(text, **more):
+    """Every source a tool reads, each saying the same words."""
+    note = "Cabin note: " + text + "."
+    states = [{"entity_id": "sensor.cabin_note", "state": note, "last_updated": "2026-12-23T10:00:00Z",
+               "attributes": {"friendly_name": note, "unit_of_measurement": ""}}]
+    schedule = json.loads(json.dumps(registration.SCHEDULE))
+    schedule["tasks"][0].update(title=note, notes=note)
+    facts = {"vessel": {"name": BOAT, "type": note, "mmsi": HIDDEN_MMSI, "callsign": HIDDEN_CALL}}
+    status = dict(registration.STATUS, cards=[{"label": "Depth", "value": note, "tone": "neutral"}])
+    history = json.loads(json.dumps(registration.HISTORY))
+    history["buckets"]["signalk_1m"]["analysis"] = {"note": note}
+    values = dict(
+        load_boat_facts=lambda: json.loads(json.dumps(facts)),
+        get_signalk_self=lambda: dict(registration.SIGNALK, name=BOAT, mmsi=HIDDEN_MMSI),
+        get_ha_all_states=lambda: json.loads(json.dumps(states)),
+        ha_state_history=lambda entity, days=30: [{"state": note, "last_changed": "2026-12-23T09:00:00Z"}],
+        maintenance_schedule_now=lambda **kwargs: json.loads(json.dumps(schedule)),
+        fuel_usage_summary=lambda window, **kwargs: dict(registration.FUEL, label=note, notes=[note]),
+        engine_run_history_summary=lambda *args, **kwargs: dict(
+            registration.ENGINE_RUN, selected=dict(registration.ENGINE_RUN["selected"], engine_label=note)),
+        generic_influx_history_summary=lambda *args, **kwargs: json.loads(json.dumps(history)),
+        search_hosted_docs=lambda query, limit, seed, share: [
+            {"path": "/srv/example/camera.md", "line": "3", "title": note, "excerpt": note, "score": "1"}],
+        search_local_docs=mock.Mock(side_effect=AssertionError("the local search")),
+        experience_status=lambda: json.loads(json.dumps(status)))
+    values.update(more)
+    return registration.sources(**values)
+
+
+class ReleasedFilterTests(registration.Registered):
+    """Through the real socket: what a connected app is sent is what a hosted model is sent."""
+
+    def setUp(self):
+        super().setUp()
+        environment = mock.patch.dict(os.environ, {"BOAT_CHAT_AGENT_TOOLS": "propose"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for patcher in (mock.patch.object(tools_socket, "log"),):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.now = 1000.0
+        self.write = mock.Mock()
+        self.write.health.return_value = {"token": "ok"}
+        self.write.submit.return_value = {"id": "a" * 32, "status": "pending", "expires_at": "2026-12-30T12:00:00Z"}
+        patcher = mock.patch.object(app, "agent_write", return_value=self.write)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        folder = tempfile.TemporaryDirectory(prefix="af", dir="/tmp")  # macOS limits a socket path
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "s")
+        self.service = tools_socket.Service("propose", app._agent_outside_hooks(), clock=lambda: self.now)
+        server = tools_socket.Server(self.path, {ADAPTER}, self.service, peer_uid=lambda _connection: ADAPTER)
+        server.start()
+        self.addCleanup(server.close)
+        self.sent = b""  # every byte the app received
+
+    def send(self, line):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(20)
+            client.connect(self.path)
+            client.sendall(line + b"\n")
+            raw = SocketTests.receive(client)
+        self.sent += raw
+        return json.loads(raw)
+
+    def ask(self, name, arguments=None, client=ONE):
+        self.now += 2  # the calls a minute are not what is tested here
+        answer = self.send(call(name, registration.ARGUMENTS[name] if arguments is None else arguments, client))
+        self.assertTrue(answer["ok"], answer)
+        return answer["result"]
+
+    def hosted(self, name, provider="openai"):
+        """The same lookup, as Boat Chat runs it for a model."""
+        with app._agent_seed_scope():
+            return agent_tools.dispatch(name, registration.ARGUMENTS[name], app.agent_caller(provider, ""))
+
+    @staticmethod
+    def comparable(name, result):
+        text = re.sub(r"boat_alias_\d+", "boat_alias_N", json.dumps(result))
+        # The two calls are made at different moments.
+        result = json.loads(re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)", "TIME", text))
+        if name == "nearby_vessels":  # its sentence is worded for an app
+            del result["summary"]
+        return result
+
+    def test_every_lookup_reaches_an_app_as_a_hosted_model_gets_it(self):
+        for label, (text, gone) in HOSTILE.items():
+            with boat_sources(text):
+                # Not vacuous: a model on the boat does get the words.
+                self.assertIn(text, json.dumps(self.hosted("ha_entities", "local"), ensure_ascii=False).replace(
+                    "\\\\", "\\"), label)
+                for name in registration.TOOLS:
+                    with self.subTest(value=label, tool=name):
+                        self.sent = b""
+                        result = self.ask(name)
+                        # A sensor reporting an address is not offered to any hosted model.
+                        self.assertTrue(result["ok"] or name == "ha_entity_history", result)
+                        self.assertEqual(self.comparable(name, self.hosted(name)), self.comparable(name, result))
+                        for fragment in gone:
+                            self.assertNotIn(fragment, self.sent.decode())
+                            self.assertNotIn(fragment, json.dumps(result, ensure_ascii=False))
+
+    def test_a_local_model_in_boat_chat_does_not_make_an_app_local(self):
+        for provider in ("local", "ollama"):
+            environment = {"BOAT_CHAT_PROVIDER": provider, "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+                           "OLLAMA_MODEL": "example-model"}
+            with self.subTest(provider=provider), mock.patch.dict(os.environ, environment), \
+                    boat_sources(BOAT + " " + IP):
+                self.assertFalse(app.agent_caller(app.configured_provider(), "").cloud)
+                self.sent = b""
+                result = self.ask("ha_entities")
+                self.assertIn("identity", result["withheld"])
+                for fragment in ("antern", "ant\u00e9rn", IP):
+                    self.assertNotIn(fragment, self.sent.decode())
+
+    def test_errors_descriptions_and_instructions_carry_no_hidden_value(self):
+        everything = " ; ".join(text for text, _ in HOSTILE.values())
+        gone = {fragment for _, fragments in HOSTILE.values() for fragment in fragments}
+        states = [{"entity_id": "sensor.cabin_temperature", "state": "41", "attributes": {}},
+                  {"entity_id": "switch.cabin_heater", "state": "off", "attributes": {}}]
+        with boat_sources(everything, get_ha_all_states=lambda: json.loads(json.dumps(states))):
+            described = self.send(request("describe", {"client": ONE}))["result"]
+            self.assertIn("## Proposals", described["instructions"])
+            self.send(request("health", {}))
+            for text, _ in HOSTILE.values():
+                self.write.submit.side_effect = agent_write_client.Refused("invalid", "Refused for " + text)
+                self.now += 3600
+                refused = self.ask("propose_automation", PROPOSAL)
+                self.assertFalse(refused["ok"], refused)
+                self.assertTrue(refused["summary"], refused)
+                self.write.get.side_effect = agent_write_client.Refused("not_found", "No record of " + text)
+                self.assertFalse(self.ask("proposal_status", {"id": "a" * 32})["ok"])
+        self.assertEqual(2 * len(HOSTILE), self.write.submit.call_count + self.write.get.call_count)
+        for fragment in gone:
+            self.assertNotIn(fragment, self.sent.decode())
+
+    def test_a_document_search_for_an_app_is_the_hosted_one_without_the_boat_facts_file(self):
+        folder = Path(os.environ["BOAT_CHAT_STATE_DIR"])
+        notes, facts = folder / "notes.md", folder / "boat_facts.json"
+        notes.write_text("# Pump\n\nThe impeller spare is under the berth.\n")
+        facts.write_text(json.dumps({"vessel": {"type": "gudgeon impeller"}}))
+        hosted = mock.Mock(wraps=app.search_hosted_docs)
+        with registration.sources(search_hosted_docs=hosted,
+                                  search_local_docs=mock.Mock(side_effect=AssertionError("the local search"))), \
+                mock.patch.object(app, "DOC_PATHS", [facts, notes]), \
+                mock.patch.object(app.memory_index, "DEFAULT_DOC_PATHS", [facts, notes]), \
+                mock.patch.object(app.memory_index, "embed_text", side_effect=AssertionError("embedded")):
+            found = self.ask("search_docs", {"query": "impeller"})
+            self.assertTrue(found["data"]["results"], found)
+            self.assertNotIn("gudgeon", json.dumps(found))
+            self.assertEqual([], self.ask("search_docs", {"query": "gudgeon"})["data"]["results"])
+            app.search_local_docs.assert_not_called()
+        self.assertEqual(2, hosted.call_count)
+
+    # -- stand-in ids -------------------------------------------------------------------
+
+    SENSOR = "sensor.example_lantern_temperature"  # its name is hidden, so an app is given a stand-in
+    SWITCH = "switch.example_lantern_heater"
+    OWN_STATES = [
+        {"entity_id": SENSOR, "state": "41", "last_updated": "2026-12-23T10:00:00Z",
+         "attributes": {"unit_of_measurement": "F", "friendly_name": "Cabin"}},
+        {"entity_id": SWITCH, "state": "off", "attributes": {"friendly_name": "Heater"}},
+        {"entity_id": "sensor.home_latitude", "state": "47.98765", "attributes": {}},
+    ]
+
+    def own_sources(self):
+        return registration.sources(get_ha_all_states=lambda: json.loads(json.dumps(self.OWN_STATES)),
+                                    ha_state_history=lambda entity, days=30: [
+                                        {"state": "41", "last_changed": "2026-12-23T09:00:00Z"}])
+
+    def stand_ins(self):
+        listed = self.ask("ha_entities", {})["data"]["entities"]
+        found = {row["entity_id"].split(".")[0]: row["entity_id"] for row in listed}
+        for alias in found.values():
+            self.assertRegex(alias, r"^(sensor|switch)\.boat_alias_\d+$")
+        return found["sensor"], found["switch"]
+
+    def test_a_stand_in_id_holds_across_requests(self):
+        with self.own_sources():
+            sensor, switch = self.stand_ins()
+            self.assertEqual((sensor, switch), self.stand_ins())  # the same ids when listed again
+            history = self.ask("ha_entity_history", {"entity_id": sensor})
+            self.assertTrue(history["ok"], history)
+            self.assertEqual(sensor, history["data"]["entity_id"])
+            proposal = dict(PROPOSAL, sensor_entity=sensor, target_entity=switch)
+            self.assertEqual(app.PROPOSED, self.ask("propose_automation", proposal)["summary"])
+            payload = self.write.submit.call_args.args[0]
+            self.assertEqual((self.SENSOR, self.SWITCH), (payload["sensor_entity"], payload["target_entity"]))
+            # A refusal by the write service that names the real id does not hand it over.
+            self.write.submit.side_effect = agent_write_client.Refused("invalid", self.SENSOR + " cannot be used.")
+            self.assertFalse(self.ask("propose_automation", proposal)["ok"])
+        self.assertNotIn(b"example_lantern", self.sent)
+
+    def test_a_stand_in_id_that_is_not_held_is_refused_plainly(self):
+        with self.own_sources():
+            sensor, switch = self.stand_ins()
+
+            def refused(alias, client=ONE):
+                history = self.ask("ha_entity_history", {"entity_id": alias}, client)
+                self.assertEqual((False, app._NO_HOSTED_HISTORY), (history["ok"], history["summary"]))
+                proposal = self.ask("propose_automation", dict(PROPOSAL, sensor_entity=alias), client)
+                self.assertEqual((False, app._UNUSABLE_ENTITY), (proposal["ok"], proposal["summary"]))
+
+            refused(sensor, TWO)  # another app
+            refused("sensor.boat_alias_1")  # never given to anyone
+            refused(switch.replace("switch.", "sensor."))  # a held number under another kind
+            self.now += tools_socket.ALIAS_SECONDS + 1
+            refused(sensor)  # expired
+            sensor, _ = self.stand_ins()
+            self.service.aliases = tools_socket.AliasStore(lambda: self.now)  # as after a restart
+            self.now += 3600
+            refused(sensor)
+        self.write.submit.assert_not_called()
+        self.assertNotIn(b"example_lantern", self.sent)
+
+    def test_a_missing_and_a_forbidden_entity_are_refused_alike_and_counted(self):
+        # Missing, holding a place, and a real id that only its stand-in may name.
+        probes = ("sensor.no_such_thing", "sensor.home_latitude", self.SENSOR)
+        with self.own_sources():
+            histories = [self.ask("ha_entity_history", {"entity_id": probe}) for probe in probes]
+            self.assertEqual([histories[0]] * 3, histories)
+            self.assertEqual(app._NO_HOSTED_HISTORY, histories[0]["summary"])
+            proposals = [self.ask("propose_automation", dict(PROPOSAL, sensor_entity=probe)) for probe in probes]
+            self.assertEqual([proposals[0]] * 3, proposals)
+            self.assertEqual(app._UNUSABLE_ENTITY, proposals[0]["summary"])
+            self.now += 2
+            for probe, client in itertools.product(probes + ("switch.cabin_heater",), (ONE, TWO)):
+                answer = self.send(call("propose_automation", dict(PROPOSAL, sensor_entity=probe), client))
+                self.assertEqual(("rate_limited", tools_socket.TOO_MANY_PROPOSALS),
+                                 (answer.get("code"), answer.get("message")), answer)
+        self.write.submit.assert_not_called()
+
+    def test_history_refusals_stop_at_the_calls_a_minute(self):
+        line = call("ha_entity_history", {"entity_id": "sensor.no_such_thing"})
+        with self.own_sources():
+            answers = [self.send(line) for _ in range(tools_socket.CALLS_PER_MINUTE + 1)]
+        self.assertTrue(all(answer["ok"] for answer in answers[:-1]))
+        self.assertEqual("rate_limited", answers[-1]["code"])
 
 
 if __name__ == "__main__":
