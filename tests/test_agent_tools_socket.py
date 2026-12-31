@@ -738,7 +738,7 @@ class BoatChatTests(registration.Registered):
     def test_vessel_counts_are_described_truly_outside_boat_chat(self):
         with registration.sources():
             summary = self.result(self.service(), "nearby_vessels")["summary"]
-        self.assertIn("not sent to it", summary)
+        self.assertIn("names and exact distances are not sent to it", summary)
         self.assertNotIn("Sources and reading times", summary)
 
     def test_a_document_search_from_outside_never_runs_an_embedding_model(self):

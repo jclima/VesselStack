@@ -10483,7 +10483,7 @@ def _tool_nearby_vessels(args: dict, caller: agent_tools.Caller) -> dict:
         counts = _agent_vessel_counts(targets, result.get("target_count"))
         now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         # A connected app's reader has no Boat Chat answer in front of them to look under.
-        rest = ("Only counts are shared with a connected app; names and distances are not sent to it."
+        rest = ("Only counts are shared with a connected app; names and exact distances are not sent to it."
                 if caller.mode == "m2" else
                 "Only counts are shared with a hosted model; the owner sees names and distances under Sources "
                 "and reading times.")

@@ -3905,6 +3905,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(text('#am-warning'), /A key may exist/);
     fetchImpl = answering; ui.state.token = 'example';
 
+    assert.match(html.slice(html.indexOf('id="am-title"'), html.indexOf('id="am-state"')),
+      /Your boat's name, MMSI and call sign can go too if you turned on identity sharing\./);
+
     // Unknown state: Turn off and Remove all apps are shown and can be used.
     const section = html.slice(html.indexOf('id="am-title"'), html.indexOf('id="am-form"'));
     assert.match(section, /<div id="am-controls">/);
