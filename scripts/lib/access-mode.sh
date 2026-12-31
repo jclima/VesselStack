@@ -18,10 +18,16 @@ vs_sign_out_all() {
         python3 -I -B "$root/common/vesselstack_authctl.py" store check </dev/null >/dev/null || true
     # As `vesselstackctl access strict`: only where there is a list of apps, and never through a linked store.
     local store="${SYSTEM_ROOT:-}/var/lib/vesselstack-agent-mcp-clients"
-    if [ -L "$store" ] || [ -e "$store/clients.json" ] || [ -L "$store/clients.json" ]; then
-        if [ -L "$store" ] || ! AGENT_MCP_DIR="$store" python3 -I -B "$root/agent-mcp/mcp_admin.py" revoke-all </dev/null >/dev/null; then
+    if [ -L "$store" ] || [ -e "$store/clients.json" ] || [ -L "$store/clients.json" ] ||
+       [ -e "$store/apps-to-be-removed" ] || [ -e "$store/apps-blocked" ]; then
+        local said
+        if [ -L "$store" ] || ! said=$(AGENT_MCP_DIR="$store" python3 -I -B "$root/agent-mcp/mcp_admin.py" revoke-all </dev/null); then
             echo "WARNING: connected AI apps were NOT removed. Run: sudo vesselstackctl agent client revoke --all" >&2
             failed=1
+        else
+            case "$said" in *"marked to be removed"*)
+                echo "WARNING: no AI app key works now, but the list of connected apps still has to be cleaned up. When there is space on the boat computer, run: sudo vesselstackctl agent client revoke --all" >&2 ;;
+            esac
         fi
     fi
     return "$failed"

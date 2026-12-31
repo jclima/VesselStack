@@ -3770,7 +3770,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#am-list').children.length, 1, 'removed apps are not listed');
     assert.match(node('#am-list').children[0].textContent, /Expired/);
     await show({ clients: null });
-    assert.match(text('#am-empty'), /could not be read/);
+    assert.match(text('#am-empty'), /cannot be shown/);
     assert.equal(node('#am-remove-all').hidden, false, 'a damaged list can still be replaced');
 
     await show({ available: false, problem: 'Update VesselStack.', mode: null, clients: null, address: null });

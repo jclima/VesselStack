@@ -95,6 +95,8 @@ try:
         job = switch("off")
         check(not job["ok"] and "busy" in job["message"], job)
         done = subprocess.run([CTL, "agent", "client", "revoke", "--all", "--json"], capture_output=True)
+        check(done.returncode == 0, done.returncode)
+        done = subprocess.run([CTL, "agent", "client", "add", "panel", "--json"], capture_output=True)
         check(done.returncode == 75, done.returncode)
     finally:
         os.killpg(holder.pid, 9)  # the group this script started

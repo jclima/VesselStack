@@ -139,8 +139,8 @@ class Admin:
             raise Stop("bad_days", "Choose 30, 90 or 365 days. Nothing was changed.")
         with self._locked():
             if store.removal_pending(os.path.dirname(self.path)):
-                raise Stop("pending", "Every connected app still has to be removed after a passphrase change. "
-                           "Remove all connected apps first. Nothing was changed.")
+                raise Stop("pending", "Every connected app still has to be removed, because an earlier removal did "
+                           "not finish. Remove all connected apps first. Nothing was changed.")
             epoch, records = self._load()
             wall = int(self.wall())
             latest = max(store.newest_created(records), self._seen(epoch))
@@ -170,7 +170,10 @@ class Admin:
         epoch, records = self._load()
         now, last_used = self._now(records), self._last_used()
         judged = max(now, self._seen(epoch))
-        return [self._public(r, judged, last_used) for r in self._current(records, now)]
+        rows = [self._public(r, judged, last_used) for r in self._current(records, now)]
+        if store.removal_pending(os.path.dirname(self.path)):  # no key is accepted, so none is called active
+            rows = [dict(r, status="blocked") if r["status"] == "active" else r for r in rows]
+        return rows
 
     def revoke(self, reference: str) -> dict:
         """By id, or by the name of an app that is not removed yet."""
@@ -229,7 +232,7 @@ class Admin:
             return None
         try:
             try:
-                os.close(os.open(store.REMOVE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                os.close(os.open(store.BLOCK_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=folder))
                 os.fsync(folder)
                 return "marked"
@@ -247,10 +250,14 @@ class Admin:
             os.close(folder)
 
     def _removed_all(self) -> None:
-        try:
-            os.unlink(os.path.join(os.path.dirname(self.path), store.REMOVE_MARKER))
-        except OSError:
-            pass
+        """After the new list is on disk.  The block goes last."""
+        for marker in (store.REMOVE_MARKER, store.BLOCK_MARKER):
+            try:
+                os.unlink(os.path.join(os.path.dirname(self.path), marker))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return
 
     def prune(self) -> int:
         with self._locked():

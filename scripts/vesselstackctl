@@ -41,7 +41,9 @@ command_needs_lifecycle_lock() {
         owner-data) [ "${2:-}" = status ] && return 1 ;;
         agent-write) [ "${2:-}" = status ] && return 1 ;;
         agent-mcp) [ "${2:-}" = status ] && return 1 ;;
-        agent) [ "${3:-}" = list ] && return 1 ;;
+        agent) # The helper has its own lock, so a key can be removed while something else runs.
+            [ "${3:-}" = list ] && return 1
+            [ "${2:-}" = client ] && [ "${3:-}" = revoke ] && return 1 ;;
         restore)
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
@@ -1682,20 +1684,35 @@ mcp_effective() {
     case "$1:$2" in off:*|*:off) printf off ;; propose:propose) printf propose ;; *) printf read ;; esac
 }
 
-# True when there can be no access key: there is no list of apps at all. A linked store folder is never "none".
+# True when there is nothing to remove: no list of apps and no marker. A linked store folder is never "none".
 mcp_no_store() {
-    [ ! -L "$MCP_STORE_DIR" ] && [ ! -e "$MCP_STORE_DIR/clients.json" ] && [ ! -L "$MCP_STORE_DIR/clients.json" ]
+    [ ! -L "$MCP_STORE_DIR" ] && [ ! -e "$MCP_STORE_DIR/clients.json" ] && [ ! -L "$MCP_STORE_DIR/clients.json" ] &&
+        ! mcp_removal_pending
 }
-# 0: no access key works any more. 1: that could not be done.
+# 0: no access key works any more. 1: that could not be done. MCP_KEYS_MARKED=1: they are only blocked, because the
+# list could not be rewritten.
 mcp_revoke_all() {
+    local said
+    MCP_KEYS_MARKED=0
     if ! mcp_no_store; then
         [ ! -L "$MCP_STORE_DIR" ] || { echo "$MCP_STORE_DIR is a symbolic link; it was not followed." >&2; return 1; }
-        mcp_admin revoke-all >/dev/null || return 1
+        said=$(mcp_admin revoke-all) || return 1
+        case "$said" in *"marked to be removed"*)
+            MCP_KEYS_MARKED=1
+            echo "No app key works now, but the list of connected apps still has to be cleaned up. When there is space on the boat computer, run: sudo vesselstackctl agent client revoke --all" >&2 ;;
+        esac
     fi
     MCP_APPS_LEFT=0   # a removal an earlier step reported as failed has now happened
 }
-# A removal of every app that a passphrase change left behind (the marker is in common/vesselstack_auth.py).
-mcp_removal_pending() { [ -e "$MCP_STORE_DIR/apps-to-be-removed" ] || [ -L "$MCP_STORE_DIR/apps-to-be-removed" ]; }
+# A removal of every app that did not finish: after a passphrase change (apps-to-be-removed) or because the list could
+# not be rewritten (apps-blocked). Either one stops every key. See common/vesselstack_auth.py.
+mcp_removal_pending() {
+    local marker
+    for marker in apps-to-be-removed apps-blocked; do
+        if [ -e "$MCP_STORE_DIR/$marker" ] || [ -L "$MCP_STORE_DIR/$marker" ]; then return 0; fi
+    done
+    return 1
+}
 mcp_finish_removal() {
     mcp_removal_pending || return 0
     AGENT_MCP_DIR="$MCP_STORE_DIR" python3 -B -I "$ROOT/common/vesselstack_authctl.py" apps finish || true
@@ -1871,6 +1888,8 @@ mcp_serve_state() {
     local json
     mcp_ts_running || { printf unreadable; return 0; }
     json=$(timeout 3 tailscale serve status --json 2>/dev/null </dev/null) || { printf unreadable; return 0; }
+    # Asked again, not from the kept answer: a connection lost meanwhile gives the same empty status.
+    MCP_TS_RUNNING='' mcp_ts_running || { printf unreadable; return 0; }
     printf '%s' "$json" | python3 -I -c '
 import base64, ipaddress, json, os, stat, sys
 from urllib.parse import urlsplit
@@ -1886,7 +1905,7 @@ def part(value, key):
     return found
 
 def to_adapter(value):
-    """A proxy or forward target on a loopback address and port 8791, with any scheme and path."""
+    """A proxy or forward target on a loopback or unspecified address and port 8791, with any scheme and path."""
     if value is None or value == "":
         return False
     if not isinstance(value, str):
@@ -1904,7 +1923,8 @@ def to_adapter(value):
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified  # 0.0.0.0 and [::] connect to this computer too
 
 def scan(config):
     """(the port is used, something on any port reaches the adapter)"""
@@ -2356,7 +2376,7 @@ mcp_enable() {
         return 1
     fi
     if mcp_removal_pending; then
-        echo "Every connected app still has to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all, then try again. Nothing was changed." >&2
+        echo "Every connected app still has to be removed, because an earlier removal did not finish. Free some space if the boat computer is full, run: sudo vesselstackctl agent client revoke --all, then try again. Nothing was changed." >&2
         return 1
     fi
     if [ "$with_lookups" -eq 1 ]; then
@@ -2516,7 +2536,8 @@ mcp_status() {
             ! command -v tailscale >/dev/null 2>&1 || state=$(mcp_serve_state "$name")
             MCP_SEEN_STATE=$state
             if [ "$state" != ours ] && command -v tailscale >/dev/null 2>&1; then
-                if mcp_ts_running; then MCP_TS_RUNNING=yes; else MCP_TS_RUNNING=no; fi
+                # Any readable state means Tailscale was Running; no third call within the panel's 10 seconds.
+                if [ "$state" != unreadable ] || mcp_ts_running; then MCP_TS_RUNNING=yes; else MCP_TS_RUNNING=no; fi
             fi
             if [ "$state" = ours ]; then published=true; address="https://$name/mcp"
             elif [ "$MCP_TS_RUNNING" = no ] && [ "$mode" != off ]; then
@@ -2531,11 +2552,13 @@ mcp_status() {
         local_only=true
         address="http://127.0.0.1:$MCP_PORT/mcp"
     fi
+    # A list that cannot be shown is null, never empty: the Control Panel then keeps offering Remove all apps.
     if mcp_removal_pending; then
-        problem="Every connected app still has to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all"
+        clients='{"clients": null}'
+        problem="No app key works: an earlier removal of every app did not finish. Free some space if the boat computer is full, then run: sudo vesselstackctl agent client revoke --all"
     elif ! mcp_no_store; then
         if [ -L "$MCP_STORE_DIR" ] || ! clients=$(mcp_admin list --json 2>/dev/null); then
-            clients=''
+            clients='{"clients": null}'
             problem="The list of connected apps cannot be used. Run: sudo vesselstackctl agent client revoke --all"
         fi
     fi
@@ -2570,7 +2593,7 @@ else:
     print("Boat lookups: %s (apps get: %s)" % (lookups, effective))
     print("Service: %s" % service)
     print("Address: %s" % (address or "none"))
-    active = [c["name"] for c in clients if c["status"] == "active"]
+    active = [c["name"] for c in clients or [] if c["status"] == "active"]
     print("Apps with a working key: %s" % (", ".join(active) if active else "none"))
     if problem:
         print("Problem: %s" % problem)
@@ -2682,7 +2705,7 @@ mcp_restore_revoke() {
     fi
     mcp_release || rc=$?
     [ "$had" -eq 0 ] || [ "$off" -eq 0 ] ||
-        echo "Connected apps are off: the restore removed their tailnet address and access keys, and that stays so even if the restore fails. To use them again: sudo vesselstackctl agent-mcp enable, then add each app again." >&2
+        echo "Connected apps are off: the restore removed their tailnet address and $([ "${MCP_KEYS_MARKED:-0}" -eq 0 ] && echo "access keys" || echo "stopped their access keys"), and that stays so even if the restore fails. To use them again: sudo vesselstackctl agent-mcp enable, then add each app again." >&2
     return "$rc"
 }
 # After a rollback put the earlier system files back. The mode was turned off before the restore changed
@@ -2741,7 +2764,7 @@ mcp_uninstall() {
 check_agent_mcp() {
     local mode
     mode=$(mcp_mode)
-    ! mcp_removal_pending || echo "WARN connected AI apps still have to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all" >&2
+    ! mcp_removal_pending || echo "WARN no connected AI app key works: an earlier removal of every app did not finish. Free some space if the boat computer is full, then run: sudo vesselstackctl agent client revoke --all" >&2
     if mcp_recorded && ! mcp_socket_held; then
         echo "WARN the tailnet may point at port $MCP_PORT, which is not held for connected AI apps: another program could receive access keys. Run: sudo vesselstackctl agent-mcp disable" >&2
         return 0

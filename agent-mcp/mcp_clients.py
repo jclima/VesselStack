@@ -34,6 +34,9 @@ HOSTS_NAME = "hosts"
 CLOCK_NAME = "clock.json"
 LAST_USED_NAME = "last-used.json"
 REMOVE_MARKER = "apps-to-be-removed"   # as common/vesselstack_auth.py APPS_MARKER
+# Made by a removal that could not rewrite the list.  Only a removal that does rewrite it takes it away; a
+# passphrase change never does.  As common/vesselstack_auth.py APPS_BLOCKED.
+BLOCK_MARKER = "apps-blocked"
 
 TOKEN = re.compile(r"vsmcp_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 CLIENT_ID = re.compile(r"[0-9a-f]{8}")
@@ -202,13 +205,15 @@ class Clock:
 
 def removal_pending(directory: str) -> bool:
     """A removal of every app is waiting.  Only "there is no marker" means it is not."""
-    try:
-        os.lstat(os.path.join(directory, REMOVE_MARKER))
-    except FileNotFoundError:
-        return False
-    except OSError:
+    for marker in (REMOVE_MARKER, BLOCK_MARKER):
+        try:
+            os.lstat(os.path.join(directory, marker))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
         return True
-    return True
+    return False
 
 
 class Reader:

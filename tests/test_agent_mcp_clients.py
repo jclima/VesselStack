@@ -151,7 +151,7 @@ class StoreTests(Case):
             raise OSError(errno.ENOSPC, "No space left on device")
 
         def opening(path, flags, *rest, **named):
-            if marker_too and path == mcp_clients.REMOVE_MARKER:
+            if marker_too and path == mcp_clients.BLOCK_MARKER:
                 full()
             return real_open(path, flags, *rest, **named)
 

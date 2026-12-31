@@ -361,7 +361,7 @@ def removing_apps(auth: Any, stores: dict[str, Any], scope: str, err: TextIO, le
         if apps is not None and apps.removed:
             err.write(auth.APPS_REMOVED + "\n")
         if apps is not None and apps.left:
-            err.write(auth.APPS_LEFT + "\n")
+            err.write((auth.APPS_LEFT_BLOCKED if apps.blocked else auth.APPS_LEFT) + "\n")
             left.append(True)
 
 

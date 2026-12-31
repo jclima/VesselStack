@@ -335,6 +335,14 @@ class RealStore(McpCase):
         self.addCleanup(patcher.stop)
 
 
+class BlockedTests(RealStore):
+    def test_remove_all_runs_the_helper_when_only_the_block_is_left(self):
+        (self.apps / "apps-blocked").write_text("")
+        status, body = self.send("revoke", {"all": True})
+        self.assertEqual((status, body["message"]), (200, mcp.ALL_REMOVED), body)
+        self.assertFalse((self.apps / "apps-blocked").exists())
+
+
 class LockTests(RealStore):
     def test_removal_works_while_another_command_holds_the_lifecycle_lock(self):
         # As the controller: while its lock is held, every change is refused as busy.
@@ -466,6 +474,15 @@ class AddDuringPassphraseChangeTests(RealStore):
         with self.around_add(after=lambda: (self.apps / "apps-to-be-removed").write_text("")):
             self.refused(*self.send("add", self.adding()))
 
+    def test_a_key_made_while_every_app_is_blocked_is_not_returned(self):
+        with self.around_add(after=lambda: (self.apps / "apps-blocked").write_text("")):
+            status, body = self.send("add", self.adding())
+        self.assertEqual((status, body["reason"]), (409, "pending"), body)
+        self.assertNotIn("token", body)
+        self.assertIn("Choose Remove all apps", body["error"])
+        self.assertNotIn("passphrase", body["error"])
+        self.assertIsNone(self.reader.verify(self.added))
+
     def test_a_key_that_cannot_be_removed_is_said(self):
         self.wrapper_fails = self.root / "fails.py"
         self.wrapper_fails.write_text("print('?')\nraise SystemExit(1)\n")
@@ -574,6 +591,13 @@ class PassphraseChangeTests(McpCase):
         self.assertIn("Your passphrase changed.", body["note"])
         self.assertIn("sudo vesselstackctl agent client revoke --all", body["note"])
         self.assertTrue((self.apps / "apps-to-be-removed").exists())
+
+    def test_a_blocked_list_is_said_as_no_working_key(self):
+        (self.apps / "apps-blocked").write_text("")
+        body, _ = self.change(works=False)
+        self.assertIn("No app key works now", body["note"])
+        self.assertIn("Remove all apps", body["note"])
+        self.assertTrue((self.apps / "apps-blocked").exists())
 
     def test_never_installed_says_nothing_and_runs_nothing(self):
         (self.apps / "clients.json").unlink()

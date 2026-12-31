@@ -431,7 +431,9 @@ cat "$T/out" >> "$T/all-output"
 ok agent-mcp status
 said "Apps with a working key: laptop"
 cat "$T/out" >> "$T/all-output"
-if grep -rq -- "${token##*_}" "$T/all-output" "$LOG" "$FAKE/adapter.log" /var/lib/vesselstack* "$ROOT" "$DATA" "$UNITS"; then
+secret=${token#vsmcp_????????_}  # the secret may itself hold "_"
+[ "${#secret}" -eq 43 ] || fail "unexpected key shape"
+if grep -rq -- "$secret" "$T/all-output" "$LOG" "$FAKE/adapter.log" /var/lib/vesselstack* "$ROOT" "$DATA" "$UNITS"; then
     fail "the token was kept or repeated somewhere"
 fi
 ok agent client add phone --days 30 --json
@@ -540,6 +542,60 @@ for step in "vs_strict_access_step $ROOT $DATA" "vs_easy_access_step $ROOT $DATA
     [ "$(http "$token")" = 401 ] || fail "$step: a key still works"
 done
 echo "ok - sign-in changes"
+
+# A removal that could not rewrite the list: no key works, every place says so, and only rewriting the list ends it.
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+cp "$ROOT/agent-mcp/mcp_clients.py" "$T/clients.py"
+printf '\ndef write_atomically(*_, **__):\n    raise OSError(28, "No space left on device")\n' >> "$ROOT/agent-mcp/mcp_clients.py"
+printf 'example-passphrase-2\n' > "$T/pass"
+rc=0; run passphrase set --stdin panel < "$T/pass" || rc=$?
+[ "$rc" -eq 5 ] || fail "a blocked removal exited $rc"
+said "No app key works now"
+[ -e "$STORE/apps-blocked" ] || fail "no block marker"
+[ "$(http "$token")" = 401 ] || fail "a blocked key worked"
+ok agent client revoke --all
+said "marked to be removed"
+refused agent client add phone
+said "an earlier removal did not finish"
+refused agent-mcp enable
+said "an earlier removal did not finish"
+run doctor || true
+said "no connected AI app key works"
+ok agent-mcp status --json
+[ "$(field clients)" = null ] || fail "status listed apps while blocked"
+ok agent-mcp status
+said "No app key works"
+said "Apps with a working key: none"
+ok agent client list
+said blocked
+unsaid active
+cp "$T/clients.py" "$ROOT/agent-mcp/mcp_clients.py"
+# The marker alone, with no list, is still asked about and cleared.
+rm -f -- "$STORE/clients.json"
+: > "$STORE/apps-blocked"
+ok agent client revoke --all
+[ ! -e "$STORE/apps-blocked" ] || fail "a marker without a list was left"
+echo "ok - blocked keys"
+
+# Removing a key does not wait for whatever holds the lifecycle lock; adding and turning off do.
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+ok agent client add phone --json
+python3 -I "$ROOT/common/lifecycle_lock.py" run --root "$ROOT" --system-root "" -- \
+    bash -c 'touch "$1"; while [ -e "$1" ]; do sleep 0.2; done' _ "$T/locked" &
+holder=$!
+for _ in $(seq 100); do if [ -e "$T/locked" ]; then break; fi; sleep 0.1; done
+[ -e "$T/locked" ] || fail "the lock was not taken"
+refused agent client add tablet
+refused agent-mcp disable
+ok agent client revoke phone
+[ "$(http "$token")" = 503 ] || fail "revoking one app removed another"
+ok agent client revoke --all
+[ "$(http "$token")" = 401 ] || fail "a key worked after revoke --all under the lock"
+rm -f "$T/locked"
+wait "$holder" || fail "the lock holder failed"
+echo "ok - revoke under the lifecycle lock"
 
 # The port is held by the socket unit, never free while the address is published.
 held() {

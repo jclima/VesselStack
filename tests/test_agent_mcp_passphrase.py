@@ -3,6 +3,7 @@
 The real sign-in helper is run from a copy of common/ with a stand-in mcp_admin.py beside it.  All data is
 fictional.
 """
+import errno
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CTL = (ROOT / "scripts/vesselstackctl").read_text()
@@ -194,6 +196,133 @@ class Store(unittest.TestCase):
             self.assertIsNone(reader.verify(token))
 
 
+class SecondMarker(unittest.TestCase):
+    """`revoke-all` without space, at each point inside a passphrase change.  The change writes and clears its
+    own marker; what stops the keys here must survive that."""
+
+    POINTS = ("before the write", "after the write", "during the removal", "before the marker is cleared")
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
+        import mcp_admin
+        import mcp_clients
+        self.mcp_admin, self.mcp_clients = mcp_admin, mcp_clients
+        self.auth = load("vs_auth_second_marker", ROOT / "common/vesselstack_auth.py")
+
+    def check(self, point, succeeds):
+        with tempfile.TemporaryDirectory() as temp:
+            apps = Path(temp) / "apps"
+            apps.mkdir()
+            record = ["old"]
+            admin = self.mcp_admin.Admin(str(apps), str(apps), uid=-1)
+            _, token = admin.add("laptop")
+            reader = self.mcp_clients.Reader(admin.path, {os.geteuid()})
+            full = OSError(errno.ENOSPC, "No space left on device")
+            ran = []
+
+            def without_space(here):
+                if here != point:
+                    return
+                with mock.patch.object(self.mcp_clients, "write_atomically", side_effect=full):
+                    admin.revoke_all()
+                self.assertEqual(admin.outcome, "marked")
+                ran.append(here)
+
+            def remove(directory):
+                without_space("during the removal")
+                if point == "during the removal":
+                    return False  # there is still no space
+                return self.mcp_admin.Admin(directory, directory, uid=-1).revoke_all() >= 0
+
+            clear = self.auth._clear_marker
+
+            def clearing(directory):
+                without_space("before the marker is cleared")
+                clear(directory)
+
+            with mock.patch.object(self.auth, "apps_directory", lambda: str(apps)), \
+                    mock.patch.object(self.auth, "panel_record", lambda _: record[0]), \
+                    mock.patch.object(self.auth, "_remove_apps", remove), \
+                    mock.patch.object(self.auth, "_clear_marker", clearing):
+                try:
+                    with self.auth.panel_passphrase_change(None):
+                        without_space("before the write")
+                        if not succeeds:
+                            raise RuntimeError("the passphrase was not saved")
+                        record[0] = "new"
+                        without_space("after the write")
+                except RuntimeError:
+                    pass
+            if not ran:
+                return False
+            self.assertIsNone(reader.verify(token))
+            # A successful removal that came after it is the only thing that may have lifted the block.
+            if self.mcp_clients.removal_pending(str(apps)):
+                with self.assertRaises(self.mcp_admin.Stop) as refused:
+                    admin.add("phone")
+                self.assertEqual(refused.exception.code, "pending")
+                self.assertNotIn("active", [c["status"] for c in admin.list()])
+            else:
+                self.assertTrue(succeeds)
+            admin.revoke_all()
+            self.assertEqual(admin.outcome, "removed")
+            self.assertFalse(self.mcp_clients.removal_pending(str(apps)))
+            self.assertIsNone(reader.verify(token))
+            self.assertTrue(reader.verify(admin.add("phone")[1]))
+            return True
+
+    def test_keys_stay_refused_when_the_passphrase_did_not_change(self):
+        for point in ("before the write",):
+            with self.subTest(point=point):
+                self.assertTrue(self.check(point, succeeds=False))
+
+    def test_keys_stay_refused_when_the_passphrase_changed(self):
+        for point in self.POINTS:
+            with self.subTest(point=point):
+                self.assertTrue(self.check(point, succeeds=True))
+
+    def test_the_change_alone_does_not_finish_the_block_and_says_no_key_works(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "clients.json").write_text("{}")
+            (Path(temp) / "apps-blocked").write_text("")
+            with mock.patch.object(self.auth, "apps_directory", lambda: temp), \
+                    mock.patch.object(self.auth, "panel_record", lambda _: "same"), \
+                    mock.patch.object(self.auth, "_remove_apps", return_value=False) as remove:
+                with self.auth.panel_passphrase_change(None) as result:
+                    pass
+                self.assertEqual((remove.call_count, result.left), (0, False))
+                self.assertTrue(self.auth.apps_removal_pending(temp))
+                self.assertFalse(self.auth.finish_apps_removal())
+            self.assertTrue((Path(temp) / "apps-blocked").exists())
+
+
+class InstallerStep(unittest.TestCase):
+    """scripts/lib/access-mode.sh vs_sign_out_all, with stand-ins for the two helpers."""
+
+    def test_a_blocked_list_is_said_and_a_marker_alone_is_enough_to_ask(self):
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
+        import mcp_admin
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            store = base / "var/lib/vesselstack-agent-mcp-clients"
+            for folder in (base / "common", base / "agent-mcp", store):
+                folder.mkdir(parents=True)
+            (base / "common/vesselstack_authctl.py").write_text("")
+            (base / "agent-mcp/mcp_admin.py").write_text(f"print({mcp_admin.MARKED!r})\n")
+            script = 'set -euo pipefail; source "$1"; vs_sign_out_all "$2" "$2/data" strict'
+            for name in ("clients.json", "apps-blocked", "apps-to-be-removed"):
+                with self.subTest(name=name):
+                    (store / name).write_text("")
+                    done = subprocess.run(["bash", "-c", script, "_", str(ROOT / "scripts/lib/access-mode.sh"), temp],
+                                          env={**os.environ, "SYSTEM_ROOT": temp}, capture_output=True, text=True,
+                                          timeout=60)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn("no AI app key works now", done.stderr)
+                    (store / name).unlink()
+
+
 class Controller(unittest.TestCase):
     def test_a_missing_marker_is_not_proof_that_apps_were_removed(self):
         def function(name):
@@ -210,7 +339,7 @@ class Controller(unittest.TestCase):
                 log.write_text("")
                 script = "\n".join([
                     f'MCP_STORE_DIR="{temp}"', function("mcp_revoke_all"),
-                    function("mcp_no_store"),
+                    function("mcp_no_store"), function("mcp_removal_pending"),
                     f'mcp_admin() {{ echo "$*" >> "{log}"; return {revoke}; }}',
                     f"access_command() {{ {access}; }}",
                     f"case access in\n{branch}\nesac",

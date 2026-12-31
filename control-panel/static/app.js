@@ -5073,7 +5073,7 @@ function renderOwnAi() {
     $("#am-list").replaceChildren(...(clients || []).map(ownRow));
   }
   $("#am-empty").hidden = Boolean(clients && clients.length);
-  $("#am-empty").textContent = clients ? "No app is connected." : "The list of connected apps could not be read.";
+  $("#am-empty").textContent = clients ? "No app is connected." : "The list of connected apps cannot be shown.";
   // Still offered when the list cannot be read: that is how a damaged list is replaced.
   $("#am-remove-all").hidden = Boolean(clients && !clients.length);
   if (own.job && data.job?.number === own.job && !data.job.running) {

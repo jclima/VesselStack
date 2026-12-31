@@ -1383,12 +1383,17 @@ def qr_terminal(text: str, *, color: bool = True, border: int = 2) -> str:
 # --- connected AI apps: a changed Control Panel passphrase removes their access keys ------------------
 # The marker is written before the store write and removed once the keys are gone (or nothing changed).
 # While it exists the adapter accepts no key and none can be added, so a death in between only refuses.
+# APPS_BLOCKED is the helper's own: a removal that could not rewrite the list.  A change here never clears it.
 
 APPS_DIR = "/var/lib/vesselstack-agent-mcp-clients"   # agent-mcp/mcp_clients.py STORE_DIR
 APPS_MARKER = "apps-to-be-removed"                    # agent-mcp/mcp_clients.py REMOVE_MARKER
+APPS_BLOCKED = "apps-blocked"                         # agent-mcp/mcp_clients.py BLOCK_MARKER
 APPS_LOCK = "change.lock"
 APPS_LEFT = ("WARNING: the passphrase was changed, but connected AI apps may still be connected. Remove them with: "
              "sudo vesselstackctl agent client revoke --all")
+APPS_LEFT_BLOCKED = ("WARNING: the passphrase was changed. No app key works now, but the list of connected AI apps "
+                     "still has to be cleaned up. When there is space on the boat computer, run: "
+                     "sudo vesselstackctl agent client revoke --all")
 APPS_REMOVED = ("Access keys of connected AI apps were removed. Add each app again: "
                 "sudo vesselstackctl agent client add NAME")
 
@@ -1419,8 +1424,13 @@ def apps_present(directory: str) -> bool:
     return stat.S_ISLNK(found.st_mode) or not _absent(os.path.join(directory, "clients.json"))
 
 
+def apps_blocked(directory: str) -> bool:
+    """No key works, and only rewriting the list changes that."""
+    return not _absent(os.path.join(directory, APPS_BLOCKED))
+
+
 def apps_removal_pending(directory: str) -> bool:
-    return not _absent(os.path.join(directory, APPS_MARKER))
+    return not _absent(os.path.join(directory, APPS_MARKER)) or apps_blocked(directory)
 
 
 @contextlib.contextmanager
@@ -1502,6 +1512,7 @@ def panel_record(store: "AuthStore") -> Any:
 class AppsRemoval:
     removed = False
     left = False
+    blocked = False    # with `left`: no key works meanwhile
 
 
 @contextlib.contextmanager
@@ -1521,7 +1532,7 @@ def panel_passphrase_change(store: "AuthStore"):
                     _remove_marked(directory, result)
         return
     with _change_lock(directory, True), _signals_ignored():
-        earlier = apps_removal_pending(directory)
+        earlier = not _absent(os.path.join(directory, APPS_MARKER))  # an earlier change's, not a block
         _write_marker(directory)
         before = panel_record(store)
         try:
@@ -1553,6 +1564,7 @@ def _remove_marked(directory: str, result: AppsRemoval) -> None:
         _clear_marker(directory)
     else:
         result.left = True
+        result.blocked = apps_blocked(directory)
 
 
 def finish_apps_removal() -> bool:

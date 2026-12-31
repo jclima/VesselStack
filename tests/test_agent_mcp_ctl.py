@@ -3,9 +3,11 @@
 The functions are taken from the controller and run with stand-ins.  The whole commands are covered by
 tests/test-agent-mcp-ctl.sh, which needs a Linux container.
 """
+import base64
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +26,7 @@ def function(name):
 
 
 FUNCTIONS = "\n".join(function(name) for name in (
-    "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
+    "mcp_admin", "mcp_no_store", "mcp_removal_pending", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
     "mcp_serve_state_sure", "mcp_tailscale_absent", "mcp_unpublish", "mcp_rename_hint", "mcp_release",
     "mcp_restore_revoke", "mcp_restore_prepare", "mcp_rollback_off", "mcp_enable_rollback", "mcp_write_line",
     "mcp_finish_words", "mcp_finish_hint", "mcp_ts_running", "mcp_saved_words", "remote_status_line", "mcp_mode", "mcp_on", "mcp_chat_value", "env_file_value", "set_env_key"))
@@ -217,6 +219,75 @@ class Controller(unittest.TestCase):
         result = self.bash("mcp_off_everywhere() { return 1; }\nmcp_restore_revoke")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Connected apps are off", result.stderr)
+
+    def test_a_removal_that_could_only_block_the_keys_says_the_list_needs_cleaning_up(self):
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        self.addCleanup(sys.path.remove, str(ROOT / "agent-mcp"))
+        import mcp_admin
+        self.revoke_setup()
+        stand_in = f'mcp_admin() {{ echo "{mcp_admin.MARKED}"; }}\n'
+        result = self.bash(stand_in + "mcp_revoke_all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("No app key works now", result.stderr)
+        self.assertIn("sudo vesselstackctl agent client revoke --all", result.stderr)
+        self.revoke_setup_again()
+        result = self.bash(stand_in + "mcp_restore_revoke")
+        self.assertIn("stopped their access keys", result.stderr)
+        self.assertNotIn("and access keys", result.stderr)
+
+    def test_a_marker_without_a_list_still_needs_the_helper(self):
+        self.store.mkdir()
+        for marker in ("apps-to-be-removed", "apps-blocked"):
+            with self.subTest(marker=marker):
+                (self.store / marker).write_text("")
+                self.log.write_text("")
+                self.assertEqual(self.bash("mcp_revoke_all").returncode, 0)
+                self.assertEqual(self.logged(), ["admin revoke-all"])
+                (self.store / marker).unlink()
+
+    def test_removing_a_key_takes_no_lifecycle_lock(self):
+        check = function("command_needs_lifecycle_lock")
+        for args, locked in (("agent client revoke laptop", False), ("agent client revoke --all", False),
+                             ("agent client revoke --all --json", False), ("agent client list", False),
+                             ("agent client add laptop", True), ("agent-mcp disable", True),
+                             ("agent-mcp enable", True)):
+            done = subprocess.run(["bash", "-c", check + "command_needs_lifecycle_lock " + args])
+            self.assertEqual(done.returncode == 0, locked, args)
+
+    def test_a_connection_lost_while_serve_status_is_read_is_unreadable(self):
+        asked = self.base / "asked"
+        for config in (OURS, {}):
+            asked.unlink(missing_ok=True)
+            self.serve.write_text(json.dumps(config))
+            result = self.bash("\n".join([
+                f'tailscale() {{ if [ "$1" = status ]; then if [ -e "{asked}" ]; then echo \'{{"BackendState": "Starting"}}\'; '
+                f'else : > "{asked}"; echo \'{{"BackendState": "Running"}}\'; fi; else cat "{self.serve}"; fi; }}',
+                f'mcp_serve_state "{NAME}"',
+            ]))
+            self.assertEqual(result.stdout, "unreadable", config)
+        # Also when an earlier answer was kept for the other steps of a command.
+        result = self.bash("\n".join([
+            f'tailscale() {{ if [ "$1" = status ]; then echo \'{{"BackendState": "Starting"}}\'; else cat "{self.serve}"; fi; }}',
+            f'MCP_TS_RUNNING=yes; mcp_serve_state "{NAME}"',
+        ]))
+        self.assertEqual(result.stdout, "unreadable")
+
+    def test_an_unspecified_target_on_the_port_reaches_the_adapter(self):
+        saved = self.base / "var/lib/tailscale/tailscaled.state"
+        saved.parent.mkdir(parents=True)
+        for target in ("http://0.0.0.0:8791", "http://[::]:8791", "[::ffff:0.0.0.0]:8791", "0.0.0.0:8791"):
+            with self.subTest(target=target):
+                web = {"TCP": {"443": {"HTTPS": True}},
+                       "Web": {"boat.example-tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": target}}}}}
+                saved.unlink(missing_ok=True)
+                self.assertEqual(self.state(web), "tangled")
+                self.assertEqual(self.state({"TCP": {"10000": {"TCPForward": target}}}), "tangled")
+                stored = base64.b64encode(json.dumps(web).encode()).decode()
+                saved.write_text(json.dumps({"_serve/made-up": stored}))
+                self.assertEqual(self.state({}), "saved")
+        saved.unlink()
+        self.assertEqual(self.state({"TCP": {"10000": {"TCPForward": "0.0.0.0:22"}}}), "free")
 
     def test_only_one_function_stops_disables_or_removes_the_socket_unit(self):
         release = function("mcp_release")

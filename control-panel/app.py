@@ -3545,7 +3545,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                         result["note"] = ("The boat code changed here, but Boat Chat did not get it. On the boat computer run: "
                                           "sudo vesselstackctl passphrase sync boat")
                 # The new passphrase stands whatever happens here; the owner is told if an app may still connect.
-                left = agent_mcp.PASSPHRASE_NOT_REVOKED if apps.left else ""
+                left = ""
+                if apps.left:
+                    left = agent_mcp.PASSPHRASE_BLOCKED if apps.blocked else agent_mcp.PASSPHRASE_NOT_REVOKED
                 if left:
                     changed = "Your boat code changed." if store.easy else "Your passphrase changed."
                     result["note"] = " ".join(part for part in (result.get("note"), changed, left) if part)
@@ -4088,9 +4090,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             # No lock is held across the slow add; the passphrase is looked at again instead. A change written
             # after this look finds the new app in the list and removes it (vsauth.panel_passphrase_change).
             directory = vsauth.apps_directory()
-            if status == 200 and (vsauth.apps_removal_pending(directory) or vsauth.panel_record(auth_store()) != record):
+            changed = vsauth.panel_record(auth_store()) != record
+            if status == 200 and (vsauth.apps_removal_pending(directory) or changed):
                 status, answer = agent_mcp.withdraw(answer, "boat code" if easy_sign_in() else "passphrase",
-                                                    directory, child_environment())
+                                                    directory, child_environment(),
+                                                    not changed and vsauth.apps_blocked(directory))
             self.send_json(status, answer)
         else:
             self.send_json(*agent_mcp.switch(mode, AGENT_MCP_JOB, CTL, child_environment(), with_lookups))

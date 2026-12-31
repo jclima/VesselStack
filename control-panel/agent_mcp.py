@@ -56,8 +56,8 @@ REFUSED = {
     "damaged": (409, "The list of connected apps cannot be used. Choose Remove all apps to replace it. Nothing was "
                      "changed."),
     "unwritable": (503, "The list of connected apps could not be written. Nothing was changed."),
-    "pending": (409, "Every app still has to be removed after a passphrase change. Choose Remove all apps first. "
-                     "Nothing was changed."),
+    "pending": (409, "Every app still has to be removed, because an earlier removal did not finish. Choose Remove all "
+                     "apps first. Nothing was changed."),
     "not_found": (404, "That app is not in the list any more. Nothing was changed."),
     "no_service_user": (503, "This installation does not have the service for your own AI app yet. Update "
                              "VesselStack."),
@@ -81,6 +81,8 @@ SWITCH_UNFINISHED = "VesselStack did not finish in time, so the result is not kn
 PASSPHRASE_NOT_REVOKED = ("Apps connected under Your own AI app may still be connected. Open Connect your AI and "
                           "choose Remove all apps, or on the boat computer run: "
                           "sudo vesselstackctl agent client revoke --all")
+PASSPHRASE_BLOCKED = ("No app key works now, but the list of connected apps still has to be cleaned up. Free some space "
+                      "on the boat computer, then open Connect your AI and choose Remove all apps.")
 
 
 def _run(command, env, timeout):
@@ -204,9 +206,16 @@ CHANGED_LEFT = ("Your %s changed while the app was being added, and the app coul
                 "apps, then try again.")
 
 
-def withdraw(answer, word, directory, env):
-    """For a key made while `word` (the passphrase or boat code) was changing: removed, and never returned."""
+BLOCKED_ADD = ("All connected apps were being removed while this one was added, so its key was not kept. Choose Remove "
+               "all apps, then add it again.")
+
+
+def withdraw(answer, word, directory, env, blocked=False):
+    """For a key made while `word` (the passphrase or boat code) was changing, or while a removal of every app
+    could not finish (`blocked`): removed, and never returned."""
     removed = revoke({"id": answer["client"]["id"]}, directory, env)[0]
+    if blocked:
+        return _refused(409, BLOCKED_ADD, "pending")
     if removed in (200, 404):  # 404: the change has removed it already
         return _refused(409, CHANGED % word, "passphrase_changed")
     return _refused(503, CHANGED_LEFT % word, "not_removed")
@@ -234,7 +243,7 @@ def revoke(payload, directory, env):
     if _absent(os.path.join(directory, "clients.json")):
         if not everything:
             return _refused(*REFUSED["not_found"])
-        if _absent(os.path.join(directory, "apps-to-be-removed")):
+        if all(_absent(os.path.join(directory, name)) for name in ("apps-to-be-removed", "apps-blocked")):
             return 200, {"ok": True, "message": ALL_REMOVED}
     # As common/vesselstack_auth.py _remove_apps.  The helper has its own file lock and atomic writes.
     command = [sys.executable, "-I", "-B", ADMIN] + (["revoke-all"] if everything else ["revoke", ident]) + ["--json"]
