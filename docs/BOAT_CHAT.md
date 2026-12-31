@@ -1681,12 +1681,24 @@ they worked. It holds no questions, results or keys.
 
 ### Go back to an older release
 
-Run `sudo vesselstackctl agent-mcp disable` **before** you install or restore an
-older release. An older release does not know about connected apps, so it cannot
-remove the tailnet address or stop the service that holds port 8791. If you have
-already gone back, connect Tailscale (`sudo tailscale up`), because the next
-command fails offline. Then run `sudo tailscale serve --https=8791 off`, and then
+**Before** you install or restore an older release, run these two commands, in
+this order:
+
+```bash
+sudo vesselstackctl agent-mcp disable
+sudo vesselstackctl agent client revoke --all
+```
+
+An older release does not know about connected apps or their keys. It cannot
+remove the tailnet address or stop the service that holds port 8791. Changing
+the passphrase or uninstalling there would not remove the keys, and they would
+work again after a later upgrade until they expire.
+
+If you have already gone back, connect Tailscale (`sudo tailscale up`), because
+the next command fails offline. Then run `sudo tailscale serve --https=8791 off`,
+and then
 `sudo systemctl disable --now vesselstack-agent-mcp.socket vesselstack-agent-mcp.service`.
+After you upgrade again, run `sudo vesselstackctl agent client revoke --all`.
 
 ### Not tested yet
 

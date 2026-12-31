@@ -135,8 +135,11 @@ unmounted mount folder empty.
 ### Unreleased
 
 [Connected AI apps](BOAT_CHAT.md#connect-your-own-ai-app) are off after the
-update. If you turn them on, run `sudo vesselstackctl agent-mcp disable` before
-you go back to an older release.
+update. If you turn them on, run `sudo vesselstackctl agent-mcp disable` and then
+`sudo vesselstackctl agent client revoke --all` before you go back to an older
+release. An older release does not know these keys: changing the passphrase or
+uninstalling there would not remove them, and they would work again after a later
+upgrade until they expire.
 
 ### Upgrading to 0.22.1
 

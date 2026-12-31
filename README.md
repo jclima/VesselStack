@@ -969,9 +969,12 @@ publishing, keys and tests. Turning off and uninstall:
 **Verify:** `sudo vesselstackctl agent-mcp status` and
 `sudo vesselstackctl doctor`.
 
-**Rollback:** run `sudo vesselstackctl agent-mcp disable` **before** installing an
-older release, with Tailscale connected if an address is published. See
-[going back](docs/BOAT_CHAT.md#go-back-to-an-older-release).
+**Rollback:** **before** installing an older release, run
+`sudo vesselstackctl agent-mcp disable`, with Tailscale connected if an address
+is published, and then `sudo vesselstackctl agent client revoke --all`. An older
+release does not know these keys: changing the passphrase or uninstalling there
+would not remove them, and they would work again after a later upgrade until they
+expire. See [going back](docs/BOAT_CHAT.md#go-back-to-an-older-release).
 
 **When keys stop working:** a change of the Control Panel passphrase or boat code,
 a switch to strict sign-in (also by the installer), a restore and uninstall remove

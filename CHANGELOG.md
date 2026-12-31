@@ -26,8 +26,12 @@ ChatGPT and websites are not supported. See
   real heater are untried.
 - **Verify:** `sudo vesselstackctl agent-mcp status`, then the
   [field check](docs/MCP-FIELD-CHECK.md).
-- **Rollback:** run `sudo vesselstackctl agent-mcp disable` before you go back to
-  an older release. Removing a published address needs Tailscale connected.
+- **Rollback:** before you go back to an older release, run
+  `sudo vesselstackctl agent-mcp disable` and then
+  `sudo vesselstackctl agent client revoke --all`. An older release does not know
+  these keys: changing the passphrase or uninstalling there would not remove
+  them, and they would work again after a later upgrade until they expire.
+  Removing a published address needs Tailscale connected.
 
 ## 0.22.1 - 2026-12-31
 
