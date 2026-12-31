@@ -165,7 +165,7 @@ To resolve this by hand:
   1) stop everything that uses the two folders. After a reboot the stack starts again by itself and keeps
      writing into a folder even after it is renamed, and vesselstackctl stop is refused while this restore is
      pending. These commands need no vesselstackctl (never stop vesselstack-firewall or vesselstack-socketcan):
-       systemctl list-units 'vesselstack-*' --all --plain --no-legend | awk '{print \$1}' | grep -vx -e vesselstack-firewall.service -e vesselstack-socketcan.service | xargs -r sudo systemctl stop
+       systemctl list-units 'vesselstack-*' --all --plain --no-legend | awk '{print \$1}' | grep -vx -e vesselstack-firewall.service -e vesselstack-socketcan.service -e vesselstack-agent-mcp.socket | xargs -r sudo systemctl stop
        sudo docker ps -q --filter label=com.docker.compose.project=vesselstack | xargs -r sudo docker stop
      Other containers are not found by that command. A container counts when it mounts either folder, a folder
      inside them, or a folder that contains them (such as / or /opt). List the containers with the first line below and stop each one that counts with the second:
@@ -10877,7 +10877,7 @@ To resolve this by hand:
   1) stop everything that uses the two folders. After a reboot the stack starts again by itself and keeps
      writing into a folder even after it is renamed, and vesselstackctl stop is refused while this restore is
      pending. These commands need no vesselstackctl (never stop vesselstack-firewall or vesselstack-socketcan):
-       systemctl list-units 'vesselstack-*' --all --plain --no-legend | awk '{print \$1}' | grep -vx -e vesselstack-firewall.service -e vesselstack-socketcan.service | xargs -r sudo systemctl stop
+       systemctl list-units 'vesselstack-*' --all --plain --no-legend | awk '{print \$1}' | grep -vx -e vesselstack-firewall.service -e vesselstack-socketcan.service -e vesselstack-agent-mcp.socket | xargs -r sudo systemctl stop
        sudo docker ps -q --filter label=com.docker.compose.project=vesselstack | xargs -r sudo docker stop
      Other containers are not found by that command. A container counts when it mounts either folder, a folder
      inside them, or a folder that contains them (such as / or /opt). List the containers with the first line below and stop each one that counts with the second:
