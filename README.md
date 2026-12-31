@@ -955,18 +955,14 @@ heater are untried.
 [Operator details](docs/REFERENCE.md#connected-ai-apps-operator-details) cover
 publishing, keys and tests. Turning off and uninstall:
 
-- **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet handler and
-  confirm it is gone before the port is given back. If that cannot be confirmed the port stays held, the mode is
-  off everywhere, no key is changed, the command exits non-zero and names what to run:
-  `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`. A restore then does not start.
-  If Tailscale has been removed altogether, `disable` says which record file to delete first. Uninstall deletes the
-  keys first: if Tailscale cannot be asked it warns and gives the port back (the keys work nowhere), and if the
-  handler is known to be still there it keeps the two units, holds the port and prints the finishing command. With
-  `--purge-data` the adapter's code and account are still removed; the socket needs neither and keeps the port.
-- **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
-  `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted
-  folder, and exits non-zero if something could not be removed. `agent client` commands do not follow a symlinked
-  store either.
+- **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet address and
+  confirm it is gone before port 8791 is given back. If that cannot be confirmed, the port stays held, access is off,
+  the command exits non-zero and says how to finish. An offline boat finishes once Tailscale is connected
+  (`sudo tailscale up`). A restore then does not start and keeps the keys. See
+  [remove an app or turn connected apps off](docs/BOAT_CHAT.md#remove-an-app-or-turn-connected-apps-off).
+- **Uninstall** (with or without `--purge-data`) removes the address first. If it cannot, it deletes the keys, holds
+  the port and stops with nothing else removed. Otherwise it removes the service and both connected-app folders. See
+  [the guide](docs/BOAT_CHAT.md#remove-an-app-or-turn-connected-apps-off).
 
 **Verify:** `sudo vesselstackctl agent-mcp status` and
 `sudo vesselstackctl doctor`.

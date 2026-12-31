@@ -946,7 +946,7 @@ Connected AI apps, command line (run with `sudo vesselstackctl`):
 |---|---|
 | `agent-mcp status [--json]` | Mode, Boat lookups, what apps get, service, address and each app's key. Takes no lifecycle lock and never prints a key |
 | `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
-| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone the port stays held and it exits 1; run it again |
+| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone (Tailscale not connected or not answering, only partly removed, or the address saved under another Tailscale account) the port stays held and it exits 1; finish as it says (connect Tailscale first: `tailscale serve ... off` fails offline), then run it again. With Tailscale removed altogether, saved state included, it completes |
 | `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
 | `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
 
@@ -2509,9 +2509,19 @@ Unreleased. The owner steps are in [Connect your own AI app](BOAT_CHAT.md#connec
 - **Port.** systemd holds `127.0.0.1:8791` and hands it to the adapter, which may create Unix sockets only. A crashed,
   restarting or stopped adapter leaves the port held. Neither unit has a start or trigger limit; a failing adapter is
   retried every 10 seconds. The socket starts before `tailscaled`.
+- **Turning off.** The port is given back only when nothing was recorded, when Tailscale is connected and says nothing
+  there reaches the adapter, or when Tailscale is gone altogether (no program, no `tailscaled` unit, no saved state).
+  A handler on any tailnet port that points at port 8791 on this computer counts, also one saved under another
+  Tailscale account. After `apt-get remove` the masked `tailscaled` unit does not count as Tailscale; a snap
+  installation (`/var/snap/tailscale`) does. A restore that starts and then fails leaves connected apps off and their
+  keys removed, also when it is rolled back from a rescue system; if the keys cannot be removed, it says so and does
+  not start.
+- **Uninstall folders.** Uninstall deletes `/var/lib/vesselstack-agent-mcp-clients` and
+  `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted folder and exits non-zero if something could not
+  be removed. `agent client` commands do not follow a symlinked folder either.
 - **Stops, backups and restore.** `stop`, `restart` and backups stop the adapter with Boat Chat and bring it back.
   A request made meanwhile starts it again. A restore writes this computer's adapter account number into Boat Chat's
-  unit. After `remote disable`, or a restore that rolled back, the mode stays on without a tailnet address: `status`
+  unit. After `remote disable`, the mode stays on without a tailnet address: `status`
   shows local only and, if the port is not held, says to run `enable` again.
 - **Keys.** Stored as digests. `access strict`, any change or removal of the Control Panel passphrase or boat code, a
   restore and uninstall remove them. While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists, no key
@@ -3896,6 +3906,13 @@ Uninstall also removes the pending-restart record (`resume-pending`), the settin
 watchdog stays armed until the next reboot and the journal cap until journald restarts. When the stack cannot be
 stopped (for example because Docker was removed), uninstall warns and continues. It keeps Docker images and any
 `*.pre-restore-*` or `*.failed-restore-*` folders, and lists them.
+
+With [connected apps](BOAT_CHAT.md#connect-your-own-ai-app), uninstall removes their tailnet
+address before anything else. If that cannot be confirmed, it deletes their access keys, turns them off, keeps port
+8791 held and stops with an error, removing nothing else. With Tailscale connected (`sudo tailscale up`), run
+`sudo tailscale serve --https=8791 off`, or remove
+Tailscale completely (`sudo apt-get purge tailscale`) including its saved state (`/var/lib/tailscale`), then run the
+uninstall again.
 
 After verifying an off-boat backup, default-path installations can also remove
 all configuration and data with the explicit destructive confirmation. Purge
