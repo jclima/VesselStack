@@ -928,7 +928,7 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **A test that failed when run alone.** `tests/run-python.sh -k test_propose_approve_and_undo` now registers its own boat tools. Test setup only; nothing changes on a boat.
 - **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
-### Connecting your own AI app (after 0.22.0)
+### Connecting your own AI app (unreleased)
 
 An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default.
 Turn it on in the Control Panel (**Connect your AI**, **Your own AI app**) or on the command line.
@@ -1006,7 +1006,7 @@ sudo vesselstackctl agent-mcp disable
   stands either way; a command whose removal failed says so and exits non-zero (5 for `passphrase`). Boat Chat's own
   passphrase alone removes nothing. `passphrase set-hash` with `--if-unset` before the scope no longer crashes after
   storing.
-- **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.
+- **Updates.** An update keeps the mode, the keys and the address. Updating from 0.22.1 or earlier, it stays off.
 - **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
   `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted
   folder, and exits non-zero if something could not be removed. `agent client` commands do not follow a symlinked
@@ -1017,6 +1017,14 @@ sudo vesselstackctl agent-mcp disable
 - **Switch.** `AGENT_MCP_MODE` is `off` until `agent-mcp enable`. The installer keeps the installed value, ignores the one in its input file,
   and never enables, stops or restarts the socket, so a reinstall keeps the port held. It removes the unit's socket settings from `config/boat-chat.env`, which would
   otherwise override them. A reinstall or update keeps the mode, the list of apps and the host names.
+- **A connected app is always treated as a hosted service**, also when Boat Chat's own model runs on the boat. What
+  it is sent goes through the 0.22.1 privacy filter. The limits of that filter apply here too.
+- **Stand-in ids.** A sensor or switch whose id would be redacted is listed under a stand-in id. It works for the same
+  app for one hour after it was last shown. An unknown or expired one is refused: list the entities again. Stand-in ids
+  are not stored, so a Boat Chat restart forgets them. Their numbers then start at a random point, so an old one is
+  unlikely, not certain, to be refused.
+- **Refused proposals count.** A sensor or switch that cannot be used gets one reply, whether it exists or not, and
+  counts toward the limit of 3 proposals in 15 minutes and 6 in an hour, shared by all apps.
 - **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
   lookups setting: the stricter of the two is checked on every request, so **Read** there means no proposals.
   Document search uses full text only and never loads the optional embedding model. InfluxDB queries end by the
