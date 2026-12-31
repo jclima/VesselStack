@@ -783,11 +783,11 @@ a private value, the whole string is replaced with `[withheld]`: that excerpt,
 that chat turn or that reading. In your Boat Chat instructions only the lines
 that hold it are replaced, up to three together. The same happens when escapes
 are nested too deeply to read. The selectors, joiners and keycap marks of emoji,
-and a no-break or thin space between a number and its unit, are not treated as
-hidden. In the
-second step no exception applies: where the first step keeps a power reading such
-as `1,200 W`, that reading or a public four-part number after `version` also
-withholds the string.
+and no-break and thin spaces, are not treated as hidden: a number beside such a
+space does not by itself withhold the string. Where an escape or another hidden
+character is present, no exception applies in the second step: where the first
+step keeps a power reading such as `1,200 W`, that reading or a public four-part
+number after `version` also withholds the string.
 
 Boat names (yours, AIS targets and places) are also found with accents, `ß` or
 ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known

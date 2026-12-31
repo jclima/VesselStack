@@ -123,6 +123,13 @@ PAIRED = [
 ]
 
 
+# A number right after a no-break or thin space, beside a reading in watts.
+BESIDE_NUMBERS = [
+    "Solar 1,200 W,\u00a013,25 V", "Load 1,200 W,\u202f45 % left", "1,200 W\u00a012 panels",
+    "Solar\u00a01,200\u00a0W,\u00a013,25\u00a0V",
+]
+
+
 def strings_of(sent: str) -> list[str]:
     found: list[str] = []
 
@@ -383,6 +390,102 @@ class ReleaseTests(answer_only.Base):
             self.assertEqual(text, app._agent_scrub_text(text, seed, False))
         for text in ("\u26f5\ufe0f Sol", "A\ufe0frt is near"):
             self.assertIn(WORD, app._agent_scrub_text(text, seed, False))
+
+    def test_a_number_after_a_no_break_space_does_not_withhold_the_message(self):
+        seed = self.seeded()
+        first, last = "The engine ran well today. ", ". Oil was changed in May."
+        for text in BESIDE_NUMBERS:
+            whole = first + text + last
+            every = {**self.first_filter_paths(seed, whole), **self.paths(seed, whole),
+                     "instructions": self.instructions(whole)}
+            for path, clean in every.items():
+                with self.subTest(text=text, path=path):
+                    self.assertIn(first, clean)
+                    self.assertIn(last, clean)
+
+    def test_a_zero_width_character_inside_a_number_still_withholds(self):
+        seed = self.seeded()
+        text = f"fix {POSITION[0]}\u200b, -123.4\u200b5678 ok"
+        every = {**self.first_filter_paths(seed, text), **self.paths(seed, text),
+                 "instructions": self.instructions(text)}
+        for path, clean in every.items():
+            with self.subTest(path=path):
+                self.assertNotIn("5678", clean)
+                self.assertNotIn(POSITION[0], clean)
+
+    def searching(self, post):
+        """With lookups on, the service first asks for one search of the stored documents."""
+        def answer(url, payload, **options):
+            reply = post(url, payload, **options)
+            asked = any(item.get("type") == "function_call_output" for item in payload.get("input", []))
+            if asked or not payload.get("tools"):
+                return reply
+            return {"output": [{"type": "function_call", "call_id": "c1", "name": "search_docs",
+                                "arguments": '{"query": "zebra"}'}]}
+        return answer
+
+    def stored(self, line, known, lookups="off", bridge=False):
+        """Everything sent when a stored document holds `line`, with the real document search.
+
+        `known` says where the boat's position is known from: "facts" or "request" (live Signal K only).
+        """
+        here = {"latitude": float(OWN_LAT), "longitude": -float(OWN_LON)}
+        facts = json.loads(json.dumps(FACTS))
+        signalk = {"name": BOAT, "mmsi": MMSI}
+        context = answer_only.context(conversation=[], current_telemetry={}, ha_states={}, computed_answer="")
+        if known == "facts":
+            facts["position"] = here
+            signalk["navigation"] = {"position": {"value": here}}
+        else:
+            context["current_telemetry"] = {"values": {"navigation.position": here}}
+        context["boat_facts"] = json.loads(json.dumps(facts))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        document = Path(folder.name) / "log.md"
+        document.write_text(f"zebra {line} end\n", encoding="utf-8")
+        self.boat(BOAT_NAME=BOAT, load_boat_facts=lambda: json.loads(json.dumps(facts)),
+                  get_signalk_self=lambda: signalk, load_auth_headers=lambda name: {},
+                  current_ais_context=lambda limit=20: {"targets": []})
+        app._agent_seed_forget()
+        self.sent.clear()
+        with mock.patch.object(app, "DOC_PATHS", [document]), \
+                mock.patch.dict("os.environ", {"BOAT_CHAT_PROVIDER": "openai", "BOAT_CHAT_AGENT_TOOLS": lookups}), \
+                mock.patch.object(app, "lookups_pause_reason", lambda *args, **kwargs: ""), \
+                mock.patch.object(app, "http_post_json", self.searching(app.http_post_json)):
+            context["local_docs"] = app.search_local_docs("zebra", 4)
+            self.assertTrue(context["local_docs"])
+            if bridge:
+                app.bridge_experience("how is the zebra boat?", context)
+            else:
+                app.call_provider("openai", "how is the zebra boat?", context)
+        return "\n".join(self.sent)
+
+    def test_stored_documents_are_searched_again_with_what_the_request_knows(self):
+        near = (OWN_LAT, "-" + OWN_LAT, OWN_LAT.replace(".", ","), "47.988", "48.0", "47.9", "47,9",
+                OWN_LON, "-" + OWN_LON, OWN_LON.replace(".", ","), "122.988", "123.0", "122.9", "+122.9")
+        for known in ("facts", "request"):
+            # From the facts, 0.22.0 found these too; a document is also searched for them at one decimal.
+            for value in near:
+                with self.subTest(value=value, known=known):
+                    sent = self.stored(f"reading {value} noted", known)
+                    self.assertIn("zebra reading ", sent)
+                    self.assertNotIn(f"reading {value} noted", sent)
+            for value in (f"id{MMSI}x", "serial 1" + MMSI, "call" + CALL, CALL + "port"):
+                with self.subTest(value=value, known=known):
+                    sent = self.stored(f"note {value}", known)
+                    self.assertIn("zebra note ", sent)
+                    self.assertNotIn(MMSI, sent)
+                    self.assertNotIn(CALL, sent)
+        self.assertIn("reading 12.6 noted", self.stored("reading 12.6 noted", "facts"))
+
+    def test_stored_documents_with_lookups_and_on_the_telegram_bridge(self):
+        for value in (MMSI, CALL, f"{OWN_LAT}, -{OWN_LON}"):
+            with self.subTest(value=value):
+                sent = self.stored(f"note {value}", "facts", lookups="read")
+                self.assertIn("zebra note ", sent)  # the looked-up passage
+                self.assertNotIn(f"note {value}", sent)
+                self.assertNotIn("zebra", self.stored(f"note {value}", "facts", bridge=True).replace(
+                    "how is the zebra boat?", ""))  # the bridge sends no stored document
 
     def test_a_wrapped_value_beside_a_withheld_line(self):
         self.seeded()

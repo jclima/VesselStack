@@ -232,8 +232,8 @@ service was contacted in testing. **Rolling back brings the problem back.**
   are short lists such as `[1,2.5]`, as before. A reading such as `1,200 W` in
   ordinary text is withheld as in 0.22.0 wherever 0.22.0 withheld it (your
   question, earlier turns, other text in an answer without lookups, Telegram);
-  only the reading goes, except that a number joined to it by a no-break or thin
-  space can withhold the whole text. Looked-up readings are not affected. From 10,000 up,
+  only the reading goes. A number beside a no-break or thin space does not by
+  itself withhold the whole text. Looked-up readings are not affected. From 10,000 up,
   as in `12,345 W`, it is withheld as a possible longitude everywhere in free
   text. A number range written against or after a
   direction letter, such as `10-12W` or `N 10-15`, reads as half a position;

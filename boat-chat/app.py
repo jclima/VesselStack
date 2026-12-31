@@ -587,7 +587,7 @@ def _agent_hides(plain: Callable[[str], str], text: str) -> bool:
     for form, seams, strict, names in forms:
         token, copy, only = _SEAMS.set(seams), _COPY.set(strict), _NAMES_ONLY.set(names)
         try:
-            if plain(form) != form or seams is not None and not names and _HIDDEN_GLUED_RE.search(form):
+            if plain(form) != form or strict and seams is not None and not names and _HIDDEN_GLUED_RE.search(form):
                 return True
         finally:
             _SEAMS.reset(token)
@@ -8828,7 +8828,7 @@ def call_provider(
                 web_search = provider == "openai" and setting_enabled("BOAT_CHAT_WEB_SEARCH", False)
                 seed = _agent_seed()
                 asked, seen = _hosted_answer_input(message, context, seed,
-                                                   not web_search and share_identity_enabled())
+                                                   not web_search and share_identity_enabled(), original)
             sent.append((asked, seen))
             answer = _call_provider_unmetered(provider, asked, seen, model=model, raise_on_error=raise_on_error, fallback=fallback, endpoint=endpoint)
             if seed is not None and not seen.get("_bridge") and not isinstance(answer, ModelUnavailable):
@@ -9901,10 +9901,12 @@ def _agent_strict_text(text: str) -> str:
     return "\n".join(_agent_guard(_agent_strict_line, line) for line in text.split("\n"))
 
 
-def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool) -> tuple[str, dict]:
+def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool,
+                         original: dict[str, Any] | None = None) -> tuple[str, dict]:
     """The question and context of an answer without lookups, made safe for a hosted model.
 
-    "context" is already the minimised copy.  The boat's own screen keeps using the original.
+    "context" is already the minimised copy.  The boat's own screen keeps using the original, which also
+    says which position and identity to look for in documents searched again.
     """
     asked = " ".join(filter(None, (message, str(context.get("interpreted_question") or ""))))
     message = _agent_scrub_text(message, seed, share)
@@ -9917,7 +9919,8 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
         marks["_seed_unavailable"] = True
     elif "local_docs" in context:  # searched again: the first search matched text a hosted model may not read
         docs = {"local_docs": search_hosted_docs(asked, 4, seed, share)}  # stored text, so filtered as the first was
-        context = {**context, **minimized_context(message, docs, share_identity=share)}
+        context = {**context, "local_docs": minimized_context(message, {**(original or context), **docs},
+                                                             share_identity=share)["local_docs"]}
 
     def place_row(node: Any) -> bool:
         if not isinstance(node, dict):

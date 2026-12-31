@@ -80,8 +80,8 @@ board.
   text `12,345 W` is withheld as a possible longitude. A reading such as
   `1,200 W` in ordinary text is withheld as in 0.22.0 where 0.22.0 withheld it
   (your question, earlier turns, other text in an answer without lookups,
-  Telegram), and only the reading goes; a number joined to it by a no-break or
-  thin space can still withhold the whole text. Looked-up readings are unaffected,
+  Telegram), and only the reading goes; a number beside a no-break or thin space
+  does not by itself withhold the whole text. Looked-up readings are unaffected,
   including a reading that carries its unit in a field of its own.
 - A no-break or thin space is not counted as a hidden character by itself; one
   beside `v` or `version` can still withhold or redact a version number.
