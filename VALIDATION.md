@@ -198,6 +198,11 @@ At `acc8963`:
   breaks and similar took under 1 s each with 40 AIS targets, and 32,000 spaces
   after `1234.56` took under 0.1 s.
 
+At `3e88e89`, which changed only documentation: `tests/test-distribution.sh`,
+the public tree check, `git diff --check` against 0.22.0, and the ten Python test
+files that name the README, changelog, this file or `docs/` (507 tests, none
+failed).
+
 **Not checked:** no real AI service was contacted. No install on a physical
 Raspberry Pi, offline upgrade or lifecycle check on a real boat computer has been
 done. The container and simulated checks above do not replace them. CI has not
