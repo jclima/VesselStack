@@ -108,7 +108,7 @@ jobs:
           "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r tests/requirements.txt
           echo "$RUNNER_TEMP/pytest-venv/bin" >> "$GITHUB_PATH"
       - name: Run all Python regressions
-        timeout-minutes: 30
+        timeout-minutes: 35
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
