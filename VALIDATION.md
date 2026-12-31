@@ -7,7 +7,7 @@ tests ran in a local arm64 Linux image with no network, using a stand-in systemd
 
 At commit `10f2e95`, the last one that changes code or tests:
 
-- `tests/run-python.sh`, the full Python suite: 5797 tests passed, 45 skipped.
+- `tests/run-python.sh`, the full Python suite: 5797 tests run, none failed, 45 of them skipped.
 - All five `tests/*.cjs` files passed.
 - `tests/test-distribution.sh` passed with ShellCheck 0.11.0, as did the errors-only ShellCheck step from CI, the
   public-tree check and `git diff --check` against `main`.

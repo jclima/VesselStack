@@ -949,7 +949,8 @@ Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
 development Mac, with a stand-in for Boat Chat and made-up data, and listed the
 tools. Neither has asked for a reading. A real Pi, a real tailnet and a real
 heater are untried. See the
-[test results](VALIDATION.md#unreleased-connected-ai-apps).
+[test results](VALIDATION.md#unreleased-connected-ai-apps) and
+[exit codes of a removal](docs/REFERENCE.md#connected-ai-apps-operator-details).
 
 **Operational impact:** one more service and port 8791. It is off after updating from
 0.22.1 or earlier, and later updates keep your choice.
