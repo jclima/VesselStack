@@ -237,7 +237,7 @@ class HiddenLineTests(registration.Registered):
 
     def test_a_known_value_split_by_one_line_break_or_tab_is_withheld(self):
         note = {"latitude": 48.12345, "longitude": -123.45678}  # public-tree: allow (made up)
-        targets = {"targets": [{"name": "Nordic Tern", "mmsi": "999000222"}]}
+        targets = {"targets": [{"name": "Nordic Tern", "mmsi": "999000222"}]}  # public-tree: allow (fictional)
         with boat(get_signalk_self=lambda: {"mmsi": MMSI, "navigation": {"position": {"value": note}}},
                   current_ais_context=lambda limit=20: targets):
             app._agent_seed_forget()
@@ -288,7 +288,7 @@ class HiddenLineTests(registration.Registered):
                 self.assertNotIn("example-net", scrub(text), repr(text))
 
     def test_folded_spellings_of_every_seeded_name(self):
-        targets = {"targets": [{"name": "Gro\u00dfe Fl\u00fcgge", "mmsi": "999000222"}]}
+        targets = {"targets": [{"name": "Gro\u00dfe Fl\u00fcgge", "mmsi": "999000222"}]}  # public-tree: allow (fictional)
         states = [{"entity_id": "zone.home", "state": "0",
                    "attributes": {"friendly_name": "Wei\u00dfhafen"}}]
         facts = {"vessel": {"name": "Stra\u00dfe \ufb01nch", "home_port": "Gie\u00dfport"}}

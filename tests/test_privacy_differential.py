@@ -103,7 +103,7 @@ def removed_each() -> list[list[int]]:
         seed = app._agent_seed()
         unseeded = {**seed, "coordinates": set()}
         boat = {"position": {"latitude": float(LAT), "longitude": float(LON)},
-                "boat_facts": {"vessel": {"mmsi": "999000123", "callsign": "ZZ9XYZ"}}}
+                "boat_facts": {"vessel": {"mmsi": "999000123", "callsign": "ZZ9XYZ"}}}  # public-tree: allow (fictional)
         for text in each_corpus():
             outputs = []
             for source, context in ((seed, boat), (unseeded, {})):
