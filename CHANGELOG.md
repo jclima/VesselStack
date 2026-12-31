@@ -16,7 +16,8 @@ ChatGPT and websites are not supported. See
   under that company's terms. The 0.22.1 privacy filter applies. The update
   installs one more service and a `vesselstack-agent` account, both unused until
   you turn it on. It then uses port 8791. Changing the Control Panel passphrase
-  removes every connected app.
+  or boat code, switching to strict sign-in (also by the installer) and a restore
+  remove every connected app.
 - **Limits:** no filter catches everything. A proposal expires after 15 minutes,
   so one made while you are away usually expires. No heater is allowed by default.
   Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
@@ -26,7 +27,7 @@ ChatGPT and websites are not supported. See
 - **Verify:** `sudo vesselstackctl agent-mcp status`, then the
   [field check](docs/MCP-FIELD-CHECK.md).
 - **Rollback:** run `sudo vesselstackctl agent-mcp disable` before you go back to
-  an older release.
+  an older release. Removing a published address needs Tailscale connected.
 
 ## 0.22.1 - 2026-12-31
 

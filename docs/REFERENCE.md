@@ -948,7 +948,7 @@ Connected AI apps, command line (run with `sudo vesselstackctl`):
 | `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
 | `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone (Tailscale not connected or not answering, only partly removed, or the address saved under another Tailscale account) the port stays held and it exits 1; finish as it says (connect Tailscale first: `tailscale serve ... off` fails offline), then run it again. With Tailscale removed altogether, saved state included, it completes |
 | `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
-| `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
+| `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Neither takes the lifecycle lock. Exit 0 done, 1 refused, 2 usage, 3 store damaged or not writable, 4 not root or account missing. See [a removal that did not finish](#connected-ai-apps-operator-details) |
 
 `logs mcp` shows the service's log.
 
@@ -2523,11 +2523,20 @@ Unreleased. The owner steps are in [Connect your own AI app](BOAT_CHAT.md#connec
   A request made meanwhile starts it again. A restore writes this computer's adapter account number into Boat Chat's
   unit. After `remote disable`, the mode stays on without a tailnet address: `status`
   shows local only and, if the port is not held, says to run `enable` again.
-- **Keys.** Stored as digests. `access strict`, any change or removal of the Control Panel passphrase or boat code, a
-  restore and uninstall remove them. While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists, no key
-  works and none can be added; the next changing command or a Control Panel start finishes the removal, and
-  `sudo vesselstackctl agent client revoke --all` does it at once. A command whose removal failed says so and exits
-  non-zero (5 for `passphrase`).
+- **Keys.** Stored as digests. `access strict` (also when the installer switches), any change or removal of the
+  Control Panel passphrase or boat code, a restore and uninstall remove them. Boat Chat's own passphrase removes
+  nothing.
+- **A removal that did not finish.** While `apps-to-be-removed` (left by a passphrase change) or `apps-blocked` (left
+  when the list could not be rewritten) exists in `/var/lib/vesselstack-agent-mcp-clients`, no key works and none can
+  be added. `status` lists no apps and `agent client list` shows them as `blocked`. The next changing command or a
+  Control Panel start tries to finish the removal, and `sudo vesselstackctl agent client revoke --all` does it at
+  once. A passphrase change never clears `apps-blocked`: only rewriting the list does. A sign-in mode switch tries
+  once more before it ends.
+- **Exit codes of a removal.** `agent client revoke --all` exits 0 when no key works, also when it could only block
+  them, and then says the list still has to be cleaned up; it exits 3 when the keys still work. `revoke NAME` exits 3
+  when the list cannot be written, and that key still works. `passphrase` exits 5 when the change was stored and the
+  removal did not finish. `access strict` exits 0 when the keys are blocked and non-zero when they could not be
+  removed.
 - **Control Panel.** Turning on or widening access and adding an app need sign-in, a same-origin `Origin` header, the
   secure Control Panel or a browser on the boat computer, and the passphrase. Turning off and removing need an
   `Origin` header and a connection that may approve changes. The panel does not log or store a new key.
@@ -4200,7 +4209,7 @@ The service tests (`tests/test-displays-mosquitto.sh`, `test-displays-bridge.sh`
 
 `scripts/get-vesselstack.sh` reads `vesselstackctl passphrase status` into a variable before searching it. It used to pipe the status into `grep -q` under `set -o pipefail`; when `grep` stopped at the first match the controller's next line could die of SIGPIPE, so a passphrase set seconds earlier sometimes showed as not set in the install summary (`tests/test-get-vesselstack.sh` failed intermittently on `Boat Chat: enter the crew passphrase you chose`). The suite now also checks `signin_is_set` against a controller that keeps writing after the "set" line, which fails every time on the old pipeline. Only the summary text and the passphrase offer changed; to roll back, revert `scripts/get-vesselstack.sh`. The rule now applies everywhere: no product shell script (`install.sh`, `build-package.sh`, `scripts/`) pipes into `grep -q`, `grep --quiet` or `grep --silent`; use the same flags without `q` plus `>/dev/null` so `grep` reads all of its input (a file argument or a here-string is fine). `tests/test-distribution.sh` enforces this with a static check, and `tests/test-offline-install.sh` checks that `prepare-offline-bundle.sh --verify` refuses a manifest larger than 128 KiB that lists `../escape` first.
 
-CI runs the Python regressions with a 30 minute limit (`timeout-minutes: 30`) inside a 75 minute limit for the whole `test` job (`timeout-minutes: 75`), so a hanging test fails the job with a log instead of blocking it. The job limit was raised from 50 minutes because slow runners were repeatedly cancelled while the tests were still passing: passing runs took 39 to 47 minutes, of which the Python step took 21 to 24. No test was skipped or changed. To roll back, restore `timeout-minutes: 50` for the `test` job in `.github/workflows/ci.yml`. The other jobs keep their 20 minute limits.
+CI runs the Python regressions with a 35 minute limit (`timeout-minutes: 35`) inside a 75 minute limit for the whole `test` job (`timeout-minutes: 75`), so a hanging test fails the job with a log instead of blocking it. The job limit was raised from 50 minutes because slow runners were repeatedly cancelled while the tests were still passing: passing runs took 39 to 47 minutes, of which the Python step took 21 to 24. No test was skipped or changed. To roll back, restore `timeout-minutes: 50` for the `test` job in `.github/workflows/ci.yml`. The other jobs keep their 20 minute limits. The step limit was raised from 30 minutes for the connected-apps tests: passing runs of the step on `main` had already taken 25 to 27 minutes, and those tests add about a minute and a half on a development Mac.
 
 CI jobs have timeouts, the checkout is pinned to a commit, and a step compares the working tree before and after the
 tests so stray files fail the job. `scripts/check-public-tree.py` also flags MMSI-like numbers, coordinates and

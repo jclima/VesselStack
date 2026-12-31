@@ -1597,17 +1597,19 @@ sudo vesselstackctl agent client revoke NAME
 sudo vesselstackctl agent client revoke --all
 ```
 
-Removing does not wait for another VesselStack task in the Control Panel. If the
-list of apps cannot be saved, for example on a full disk, the message says
-whether the keys still work and what to do.
+Removing does not wait for another VesselStack task, in the Control Panel or with
+these commands. If the list of apps cannot be saved, for example on a full disk,
+the message says whether the keys still work and what to do. **Remove all apps**
+may then block every key without rewriting the list: no key works and none can be
+added. Free some space, then run `sudo vesselstackctl agent client revoke --all`.
 
 **Turn off.** Choose **Turn off**, or run
 `sudo vesselstackctl agent-mcp disable`. The address is removed. Keys are kept.
 Boat lookups stays on; change it under **Connect your AI** if you do not want it.
 
-These also remove every key: switching to strict sign-in, changing or clearing
-the Control Panel passphrase or boat code, a restore (which also leaves connected
-apps off) and uninstall. Changing only Boat Chat's own crew passphrase removes
+These also remove every key: switching to strict sign-in (also when the installer
+switches), changing or clearing the Control Panel passphrase or boat code, a
+restore (which also leaves connected apps off) and uninstall. Changing only Boat Chat's own crew passphrase removes
 nothing. Backups never hold keys. `sudo vesselstackctl remote disable` removes
 the tailnet address.
 
@@ -1630,8 +1632,8 @@ If the command names another step, follow what it prints.
 **Uninstall stops in that case.** The keys are already deleted and nothing else
 is removed. Finish with the two commands above and run
 `sudo vesselstackctl uninstall` again, with the same options. Or remove Tailscale
-completely, including its saved state, with `sudo apt-get purge tailscale`, and
-run uninstall again.
+completely with `sudo apt-get purge tailscale`, including its saved state in
+`/var/lib/tailscale`, and run uninstall again.
 
 ### Fix problems with a connected app
 
@@ -1682,7 +1684,8 @@ they worked. It holds no questions, results or keys.
 Run `sudo vesselstackctl agent-mcp disable` **before** you install or restore an
 older release. An older release does not know about connected apps, so it cannot
 remove the tailnet address or stop the service that holds port 8791. If you have
-already gone back, run `sudo tailscale serve --https=8791 off`, then
+already gone back, connect Tailscale (`sudo tailscale up`), because the next
+command fails offline. Then run `sudo tailscale serve --https=8791 off`, and then
 `sudo systemctl disable --now vesselstack-agent-mcp.socket vesselstack-agent-mcp.service`.
 
 ### Not tested yet
