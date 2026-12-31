@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-For an exact, checksum-verified installer, download the pinned 0.22.0
+For an exact, checksum-verified installer, download the pinned 0.22.1
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.1/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.1/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```

@@ -2,6 +2,7 @@
 """Regressions for the independent review of boat lookups.  Every name, place and reading is fictional."""
 import contextlib
 import datetime as dt
+import functools
 import http.client
 import io
 import json
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -58,6 +60,24 @@ def state(entity_id, value, unit="", name="", **attributes):
     return {"entity_id": entity_id, "state": value, "attributes": attributes, "last_updated": "2026-12-23T10:00:00Z"}
 
 
+def frozen_clock():
+    """A fixed time for Boat Chat: requests carry it, so a wall clock reading "11:59" looked like a vessel row."""
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23, 8, 20, 30, tzinfo=tz)
+
+    return mock.patch.object(app, "dt", types.SimpleNamespace(**{**vars(dt), "datetime": Clock}))
+
+
+def frozen_clock_test(test):
+    def run(self):
+        with frozen_clock():
+            test(self)
+
+    return functools.wraps(test)(run)
+
+
 class Fixes(scenarios.Scripted):
     def setUp(self):
         super().setUp()
@@ -75,7 +95,7 @@ class Fixes(scenarios.Scripted):
 class NearbyVesselTests(Fixes):
     def test_b2_a_hosted_model_gets_only_counts_and_bands(self):
         for share in ("false", "true"):
-            with mock.patch.dict(os.environ, {"BOAT_CHAT_SHARE_IDENTITY": share}), vessels():
+            with mock.patch.dict(os.environ, {"BOAT_CHAT_SHARE_IDENTITY": share}), vessels(), frozen_clock():
                 result = self.run_tool("nearby_vessels")
             text = agent_tools.to_json(result)
             self.assertEqual({"vessel_count": 4, "stale_count": 1,
@@ -138,6 +158,7 @@ class NearbyVesselTests(Fixes):
         self.assertEqual(["sensor.vesselstack_bilge"], [row["entity_id"] for row in listed["data"]["entities"]])
         self.assertEqual(["Depth"], [row["label"] for row in summary["data"]["cards"]])
 
+    @frozen_clock_test
     def test_b2_the_owner_sees_names_and_distances_that_were_never_sent(self):
         context = self.context()
         with vessels(), self.model(reply("anthropic", calls=[("nearby_vessels", {})]), reply("anthropic", text="Four.")):
@@ -606,6 +627,7 @@ class SecondPassTests(Fixes):
 
 
 class CloudOllamaTests(Fixes):
+    @frozen_clock_test
     def test_s10_a_cloud_model_behind_local_ollama_is_filtered_in_both_paths(self):
         os.environ.update({"BOAT_CHAT_PROVIDER": "ollama", "OLLAMA_HOST": "http://127.0.0.1:11434",
                            "BOAT_CHAT_MODEL": "example:120b-cloud",

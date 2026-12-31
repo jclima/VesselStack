@@ -150,7 +150,7 @@ or raw status text is sent by the Control Panel.
 
 ### Optional inline Home Assistant Boat Chat
 
-Version 0.22.0 includes an optional Home Assistant custom component. It adds a
+Version 0.22.1 includes an optional Home Assistant custom component. It adds a
 sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
 by default and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
@@ -201,25 +201,83 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### Unreleased
+### 0.22.1
 
-Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased).
+A privacy fix for Boat Chat. **Update if you use an online AI service, or a model
+on another computer.** 0.22.0 and earlier could send an accented boat name, a
+position in some formats, IP or MAC addresses and `*.ts.net` names, **also with
+Boat lookups off**. Assume all earlier releases are affected. Data already sent
+cannot be recalled. The [release notes](CHANGELOG.md#0221---2026-12-31) say what was found
+in which releases, and the [upgrade guide](docs/UPDATING.md#upgrading-to-0221)
+says how to update and verify. No install on a physical Raspberry Pi, offline
+upgrade or lifecycle check on a real boat computer has been done, and no real AI
+service was contacted in testing. **Rolling back brings the problem back.**
 
 - **Hosted document search.** Hidden details are removed before passages are
   matched and ranked, and the boat facts file is not searched. Results for a
   hosted service can come in a different order, and a search for a fact may
-  return nothing; the boat overview lookup still gives the permitted fields. A
-  model on the boat computer is not affected.
-- **Home Assistant history.** A hosted service gets one reply for a missing
-  entity and for one it may not read.
-- **Network details.** A hosted service no longer gets Wi-Fi names, MAC or IP
-  addresses from Home Assistant, or addresses and `*.ts.net` names from document
-  excerpts. Version numbers, times and NMEA PGNs are kept. No filter catches
-  everything. A state that only holds an address, such as one with a port, is
-  withheld too.
+  return nothing; the boat overview lookup still gives the permitted fields. If
+  the search fails, the answer is given without documents. A model on the boat
+  computer is not affected.
+- **Hidden characters.** Text that holds a written-out escape (`\u00e9`, `%41`,
+  `\n`) or a character that does not show is checked again with it decoded, and
+  withheld whole (that excerpt, chat turn or reading) when a private value can be
+  read there. Your Boat Chat instructions are checked line by line. Emoji are
+  ordinary text, and a short boat name is matched only as a word. Letters such
+  as `ß` and ligatures are ordinary text too.
+- **Positions.** 0.22.0 and earlier could send all or half of a position in many
+  formats, including two decimals with a hemisphere letter, degrees joined by
+  hyphens, some map links and XML. They are now withheld, and a number beside a
+  withheld position goes with it, so an unrelated number can be hidden too. So
+  are short lists such as `[1,2.5]`, as before. Where a string holds a hidden
+  character or written-out escape and also a reading such as `1,200 W`, only the
+  reading goes, unless something private is found too. A reading such as `1,200 W` in
+  ordinary text is withheld as in 0.22.0 wherever 0.22.0 withheld it (your
+  question, earlier turns, other text in an answer without lookups, Telegram);
+  only the reading goes. A number merely beside a no-break or thin space does not
+  withhold the whole text, but the whole text is still withheld if a private value
+  or position can be read across the space. A reading looked up in its own
+  field is not affected; a lookup of a document passage can be. From 10,000 up,
+  as in `12,345 W`, it is withheld as a possible longitude everywhere in free
+  text. A number range written against or after a
+  direction letter, such as `10-12W` or `N 10-15`, reads as half a position;
+  `10-12 W` and `W 10-15 kn` stay.
+- **Spaces and numbers.** A no-break or thin space is not counted as a hidden
+  character by itself; one beside `v` or `version` can still withhold or redact
+  a version number. Decimals before `W` are no longer exempt as power, so a
+  reading such as `1,150.5 W` can be withheld as a position. Another vessel's
+  MMSI written after a sign such as `nº` is withheld, and so are degrees,
+  minutes and seconds separated by spaces.
+- **Limits.** `&amp;`, `&nbsp;`, `%20`, Windows paths and files saved with a
+  byte-order mark can get a whole passage or message withheld when it also holds
+  something that looks private, such as a four-part version number, and such a
+  passage may not be found by search. A figure such as `1,200 W` in ordinary text,
+  or in a looked-up document passage, may be withheld as a possible longitude.
+  Disguised values and unrecognised formats can pass; see the
+  [full list](CHANGELOG.md#limits).
+- **Home Assistant history and proposals.** A hosted service gets one reply for a
+  missing entity and for one it may not read, in history and in automation
+  proposals. A refused proposal of this kind shows on screen and counts toward
+  the three allowed in an answer.
+- **Network details.** A hosted service no longer gets hotspot names from Home
+  Assistant, or IP addresses, MAC addresses (also written as twelve hex digits or
+  with `_`) and `*.ts.net` names from your question, earlier turns, names, lookup
+  results or documents. Entity IDs that hold one get stand-in IDs that still work.
+  Commit IDs, serial numbers and four-part version numbers of the same shapes can
+  be removed by mistake. No filter catches everything.
+- **Control Panel settings file.** The panel no longer waits forever if the Boat
+  Chat settings override file has been replaced by a pipe (a FIFO); it refuses
+  it, as it does a link or a device. A hard-linked override is still read, and
+  rewriting it leaves the other name unchanged. Verify with
+  `python3 tests/test_control_panel.py`.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
-  `python3 tests/test_agent_doc_privacy.py` and
+  `python3 tests/test_agent_doc_privacy.py`,
+  `python3 tests/test_agent_filter_privacy.py`,
+  `python3 tests/test_agent_view_privacy.py`,
+  `python3 tests/test_position_formats.py` (its positions are made up and marked
+  for the public-tree check), `python3 tests/test_privacy_differential.py`,
+  `python3 tests/test_release_blockers.py`, `python3 tests/test_release_0221.py` and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 

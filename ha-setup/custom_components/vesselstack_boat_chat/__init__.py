@@ -475,7 +475,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         webcomponent_name="vesselstack-boat-chat",
         sidebar_title="Boat Chat",
         sidebar_icon="mdi:chat-outline",
-        module_url="/vesselstack_boat_chat/panel.js?v=0.22.0",
+        module_url="/vesselstack_boat_chat/panel.js?v=0.22.1",
         embed_iframe=False,
     )
     return True

@@ -935,7 +935,7 @@ def replace_in_service_dir(path: Path, content: str) -> None:
     """
     if stat.S_ISLNK(os.lstat(path).st_mode):
         raise OSError(f"Refusing to rewrite symlink {path}")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)  # a FIFO here must not hang
     try:
         info = os.fstat(fd)
     finally:
