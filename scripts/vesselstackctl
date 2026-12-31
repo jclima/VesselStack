@@ -1727,6 +1727,11 @@ except BaseException:
     except OSError:
         pass
     raise
+folder = os.open(directory, os.O_RDONLY)  # the new name must survive a power cut
+try:
+    os.fsync(folder)
+finally:
+    os.close(folder)
 PY
 }
 # The recorded NAME:8791, or the intent when publishing was not confirmed. Fails when neither is usable.
@@ -1761,12 +1766,15 @@ mcp_socket_held() {
     systemctl is-active --quiet "$MCP_SOCKET" 2>/dev/null &&
         [ "$(systemctl show --property=Listen --value "$MCP_SOCKET" 2>/dev/null </dev/null)" = "127.0.0.1:$MCP_PORT (Stream)" ]
 }
-# Keeps the port taken, now and after a boot.
+# Keeps the port taken, now and after a boot. 1: it is not held. 2: it is held now, but not after a restart.
 mcp_hold() {
     [ -e "$SYSTEMD_DIR/$MCP_SOCKET" ] || return 1
     systemctl enable "$MCP_SOCKET" >/dev/null 2>&1 || true
     systemctl start "$MCP_SOCKET" >/dev/null 2>&1 || true
-    mcp_socket_held
+    mcp_socket_held || return 1
+    ! systemctl is-enabled --quiet "$MCP_SOCKET" 2>/dev/null || return 0
+    echo "WARNING: port $MCP_PORT on this computer is held now, but it will NOT be held after a restart: systemd did not enable $MCP_SOCKET. Run: sudo systemctl enable $MCP_SOCKET" >&2
+    return 2
 }
 # True only when Tailscale is gone altogether: no program, no snap data, no tailscaled unit that could start and no
 # saved state. Anything less, or anything that cannot be asked, is not proof: saved state brings the handler back
@@ -1839,9 +1847,11 @@ mcp_finish_hint() {
     echo >&2
 }
 mcp_hold_and_say() {
-    if mcp_hold; then
+    local rc=0
+    mcp_hold || rc=$?
+    if [ "$rc" -eq 0 ]; then
         echo "Port $MCP_PORT on this computer stays held, so no other program can take the address." >&2
-    else
+    elif [ "$rc" -eq 1 ]; then
         echo "WARNING: port $MCP_PORT on this computer is NOT held, and the tailnet may still point at it: another program could receive access keys sent there. Remove the address now." >&2
     fi
 }

@@ -81,6 +81,12 @@ class Controller(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def test_a_written_line_flushes_the_folder_after_the_rename(self):
+        body = function("mcp_write_line")
+        self.assertLess(body.index("os.rename(temporary, path)"), body.index("os.fsync(folder)"))
+        result = self.bash(f'SYSTEM_ROOT=x; mcp_write_line "{self.record}" 600 "" fictional')
+        self.assertEqual((0, "fictional\n"), (result.returncode, self.record.read_text()), result.stderr)
+
     def test_only_exactly_our_handler_is_ours(self):
         self.assertEqual(self.state(OURS), "ours")
         self.assertEqual(self.state({}), "free")

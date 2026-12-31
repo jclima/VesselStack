@@ -592,6 +592,16 @@ for command in 'agent-mcp disable' 'remote disable'; do
     assert_off "rerun after $command"
     ok agent-mcp enable
 done
+# systemd will not enable the socket: the port is held now, and it says that a restart frees it.
+rm "$FAKE/enabled/vesselstack-agent-mcp.socket"
+FAKE_TS_OFF_FAIL=1 FAKE_FAIL='enable vesselstack-agent-mcp.socket' refused agent-mcp disable
+said "held now, but it will NOT be held after a restart"
+said "sudo systemctl enable vesselstack-agent-mcp.socket"
+unsaid "stays held"
+held || fail "not enabled: the port was given back"
+ok agent-mcp disable
+assert_off "after a socket that could not be enabled"
+ok agent-mcp enable
 echo "ok - failed withdrawal"
 
 # A failed switch with the adapter already stopped keeps the port and the address as they were.
