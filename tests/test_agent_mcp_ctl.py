@@ -132,7 +132,8 @@ class Controller(unittest.TestCase):
         self.assertNotIn(RELEASED, self.logged())
         # The caller aborts on that status, before the phase in which anything is stopped is recorded.
         commit = function("restore_commit_transaction")
-        abort = commit.index('restore_abort "$journal" "connected AI apps could not be withdrawn from the tailnet and their access keys revoked"')
+        abort = commit.index('restore_abort "$journal" "$why"')
+        self.assertIn('why="connected AI apps could not be withdrawn from the tailnet and their access keys revoked"', commit)
         self.assertLess(commit.index("mcp_restore_revoke || revoked=$?"), abort)
         self.assertLess(abort, commit.index('restore_enter "$journal" stopping'))
 
@@ -226,8 +227,10 @@ class Controller(unittest.TestCase):
         for line in rest.splitlines():
             if not named.search(line) or not acting.search(line):
                 continue
-            # The staged copy of a backup, not this computer's units, and the loop that skips the socket.
-            allowed = '"${tree:?}$SYSTEMD_DIR"' in line or '[ "$unit" = "$MCP_SOCKET" ] ||' in line
+            # The staged copy of a backup, not this computer's units, the loop that skips the socket, and the
+            # by-hand restore commands, which leave it out of what they stop.
+            allowed = ('"${tree:?}$SYSTEMD_DIR"' in line or '[ "$unit" = "$MCP_SOCKET" ] ||' in line
+                       or "-e vesselstack-agent-mcp.socket | xargs" in line)
             self.assertTrue(allowed, line)
         # The generic stop paths.
         self.assertIn("vesselstack-agent-mcp.socket) return 0", function("restore_not_a_writer"))
