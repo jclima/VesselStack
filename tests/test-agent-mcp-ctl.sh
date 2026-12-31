@@ -836,6 +836,10 @@ waiting() {
 connect='Connect Tailscale (sudo tailscale up), then run this again'
 ok agent-mcp enable
 cp "$FAKE/serve.json" "$T/ours"
+# Offline with connected apps on: connect and look again, not turn them off.
+FAKE_TS_NO_NETMAP=1 ok agent-mcp status --json
+said "Connect Tailscale (sudo tailscale up), then check again: sudo vesselstackctl agent-mcp status"
+unsaid "agent-mcp disable"
 ok agent client add offline --json
 : > "$LOG"
 began=$SECONDS
@@ -912,6 +916,7 @@ for handler in "$(web 8791 8791 / http://127.0.0.1:8791/mcp)" "$(web 8791 8791 /
     : > "$LOG"
     refused agent-mcp disable
     said "state: tangled"
+    said "remove every handler that points at port 8791"
     kept "reaching the adapter: $handler"
     [ -f "$RECORD" ] && [ "$(changed)" -eq 0 ] || fail "reaching the adapter: $handler: state"
     rm "$FAKE/serve.json"
@@ -971,6 +976,9 @@ for form in base64 plain; do
     [ -f "$RECORD" ] || fail "saved ($form): record gone"
     ok agent-mcp status --json
     grep -q 'saved under another Tailscale account' "$T/out" || fail "saved ($form): status"
+    run doctor || true  # other checks of this stand-in computer fail
+    said "tailnet address may still be published. The address is saved under another Tailscale account"
+    unsaid "serve --https=8791 off"
     mv "$RECORD" "$RECORD.intent"
     refused agent-mcp enable
     said "saved under another Tailscale account"

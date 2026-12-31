@@ -106,7 +106,10 @@ class Installed(unittest.TestCase):
         self.assertEqual("boat.example.ts.net\n", (store / "hosts").read_text())
 
     def test_the_installer_never_touches_the_socket(self):
-        self.assertNotRegex(INSTALL, r"systemctl[^\n]*vesselstack-agent-mcp\.socket")
+        # The by-hand restore commands name the socket only to leave it out of what they stop.
+        commands = INSTALL.replace("-e vesselstack-agent-mcp.socket | xargs -r sudo systemctl stop", "")
+        self.assertNotEqual(commands, INSTALL)
+        self.assertNotRegex(commands, r"systemctl[^\n]*vesselstack-agent-mcp\.socket")
 
     def test_the_installer_never_enables_or_starts_the_adapter(self):
         commands = "\n".join(line for line in INSTALL.splitlines() if 'echo "' not in line)

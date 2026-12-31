@@ -1819,6 +1819,8 @@ mcp_release() {
 # while the saved one still holds the handler.
 mcp_ts_running() {
     local state=''
+    # mcp_status asks once and keeps the answer: the Control Panel gives the whole command 10 seconds.
+    case "${MCP_TS_RUNNING:-}" in yes) return 0 ;; no) return 1 ;; esac
     IFS='|' read -r _ state _ <<<"$(remote_status_line 3 2>/dev/null)" || true
     [ "$state" = Running ]
 }
@@ -2049,6 +2051,8 @@ mcp_unpublish() {
                    echo >&2
                elif mcp_ts_running; then
                    echo "Check: tailscale serve status. To remove it by hand, with Tailscale connected: sudo tailscale serve --https=$MCP_PORT off" >&2
+                   [ "$state" != tangled ] ||
+                       echo "Also check tailscale serve status, and remove every handler that points at port $MCP_PORT on this computer." >&2
                    [ -z "$name" ] || mcp_rename_hint "$name"
                else
                    echo "Connect Tailscale (sudo tailscale up), then run this again." >&2
@@ -2410,7 +2414,7 @@ mcp_enable() {
             free|ours) ;;
             unreadable) echo "What tailscale already serves could not be read, so nothing was published. Check: tailscale serve status. Nothing was changed." >&2; return 1 ;;
             saved) mcp_saved_words "sudo vesselstackctl agent-mcp enable" >&2; echo " Nothing was changed." >&2; return 1 ;;
-            *) echo "Port $MCP_PORT on the tailnet is already used by something VesselStack did not set up (check: tailscale serve status). Nothing was changed." >&2; return 1 ;;
+            *) echo "Port $MCP_PORT on the tailnet is already used, or something else there points at port $MCP_PORT on this computer, and VesselStack did not set it up (check: tailscale serve status). Nothing was changed." >&2; return 1 ;;
         esac
     elif [ -n "$old_record" ] && command -v tailscale >/dev/null 2>&1; then
         old_state=$(mcp_serve_state "$old_record")
@@ -2496,7 +2500,7 @@ mcp_disable() {
 }
 
 mcp_status() {
-    local json=0 held=0 mode lookups service=inactive published=false local_only=false address='' name='' state='' clients='' problem=''
+    local json=0 held=0 mode lookups service=inactive published=false local_only=false address='' name='' state='' clients='' problem='' MCP_TS_RUNNING=''
     if [ $# -eq 1 ] && [ "$1" = --json ]; then json=1; elif [ $# -ne 0 ]; then usage >&2; return 2; fi
     mode=$(mcp_mode)
     lookups=$(mcp_lookups)
@@ -2511,8 +2515,14 @@ mcp_status() {
             state=unreadable
             ! command -v tailscale >/dev/null 2>&1 || state=$(mcp_serve_state "$name")
             MCP_SEEN_STATE=$state
+            if [ "$state" != ours ] && command -v tailscale >/dev/null 2>&1; then
+                if mcp_ts_running; then MCP_TS_RUNNING=yes; else MCP_TS_RUNNING=no; fi
+            fi
             if [ "$state" = ours ]; then published=true; address="https://$name/mcp"
-            elif ! command -v tailscale >/dev/null 2>&1 || [ "$state" = saved ] || ! mcp_ts_running; then
+            elif [ "$MCP_TS_RUNNING" = no ] && [ "$mode" != off ]; then
+                # Only offline: nothing says the address is wrong, so this does not ask to turn anything off.
+                problem="The tailnet address cannot be checked. Connect Tailscale (sudo tailscale up), then check again: sudo vesselstackctl agent-mcp status"
+            elif ! command -v tailscale >/dev/null 2>&1 || [ "$state" = saved ] || [ "$MCP_TS_RUNNING" = no ]; then
                 problem="The tailnet address cannot be checked. $(mcp_finish_words 'sudo vesselstackctl agent-mcp disable')"
             else problem="The tailnet address is not published as recorded (state: $state). Run: sudo vesselstackctl agent-mcp enable"
             fi
@@ -2737,6 +2747,9 @@ check_agent_mcp() {
         return 0
     fi
     if [ "$mode" = off ]; then
+        if mcp_recorded && command -v tailscale >/dev/null 2>&1; then
+            MCP_SEEN_STATE=$(mcp_serve_state "$(mcp_record_read || true)")
+        fi
         ! mcp_recorded || echo "WARN the connected-apps tailnet address may still be published. $(mcp_finish_words 'sudo vesselstackctl agent-mcp disable')" >&2
         return 0
     fi
