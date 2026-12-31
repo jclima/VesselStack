@@ -1629,6 +1629,8 @@ MCP_TOOLS_SOCKET="$SYSTEM_ROOT/run/vesselstack-agent-tools/tools.sock"
 MCP_WAIT_SECONDS=${VESSELSTACK_AGENT_MCP_WAIT:-30}
 MCP_STATUS_TRIES=3   # how often an unreadable `tailscale serve status` is asked before giving up
 MCP_STATUS_PAUSE=${VESSELSTACK_AGENT_MCP_STATUS_PAUSE:-1}   # seconds between them
+MCP_STATUS_LIMIT=5   # no new try after this many seconds, so that a hung tailscaled holds no step for long
+MCP_SEEN_STATE=''    # what mcp_unpublish or status last read, for the words that say how to finish
 
 mcp_admin() { AGENT_MCP_DIR="$MCP_STORE_DIR" python3 -I -B "$ROOT/agent-mcp/mcp_admin.py" "$@"; }
 
@@ -1800,10 +1802,27 @@ mcp_release() {
     fi
     return "$rc"
 }
+# Whether tailscaled has its network map. Without it, `tailscale serve status` answers with an empty configuration
+# while the saved one still holds the handler.
+mcp_ts_running() {
+    local state=''
+    IFS='|' read -r _ state _ <<<"$(remote_status_line 3 2>/dev/null)" || true
+    [ "$state" = Running ]
+}
+# $1: the command to run afterwards.
+mcp_saved_words() {
+    printf 'The address is saved under another Tailscale account on this computer. Switch to it (sudo tailscale switch), then run this again: %s. Or remove Tailscale completely from this computer, including its saved state (/var/lib/tailscale).' "$1"
+}
 # The ways to finish when the handler could not be confirmed gone. $1: the command to run afterwards.
 mcp_finish_words() {
     if command -v tailscale >/dev/null 2>&1; then
-        printf 'Finish with: sudo tailscale serve --https=%s off && %s' "$MCP_PORT" "$1"
+        if [ "$MCP_SEEN_STATE" = saved ]; then
+            mcp_saved_words "$1"
+        elif mcp_ts_running; then
+            printf 'With Tailscale connected, finish with: sudo tailscale serve --https=%s off && %s' "$MCP_PORT" "$1"
+        else
+            printf 'Connect Tailscale (sudo tailscale up), then run this again: %s' "$1"
+        fi
     elif mcp_tailscale_absent; then
         printf 'Tailscale is gone from this computer. Finish with: %s' "$1"
     else
@@ -1823,18 +1842,23 @@ mcp_hold_and_say() {
 }
 
 # What tailscale serves on port 8791. $1: our NAME:8791 or "". Prints:
-#   free        nothing uses the port
-#   ours        only our handler: HTTPS, one "/" proxy to the adapter, under that name, no Funnel
-#   other       something else uses the port and nothing on it reaches the adapter
-#   tangled     something on the port still reaches the adapter but is not exactly our handler
-#   unreadable  it cannot be told
+#   free        nothing uses the port, and nothing else reaches the adapter
+#   ours        our handler: HTTPS, one "/" proxy to the adapter, under that name, no Funnel
+#   other       something else uses the port and nothing reaches the adapter
+#   tangled     something still reaches the adapter but is not exactly our handler
+#   saved       nothing of it is served now, but Tailscale's saved state has a handler to the adapter
+#   unreadable  it cannot be told, also while Tailscale is not connected
+# The saved state only ever turns "free" or "other" into "saved": a file that is missing, cannot be read or is
+# not understood proves nothing.
 mcp_serve_state() {
     local json
-    json=$(timeout 5 tailscale serve status --json 2>/dev/null </dev/null) || { printf unreadable; return 0; }
+    mcp_ts_running || { printf unreadable; return 0; }
+    json=$(timeout 3 tailscale serve status --json 2>/dev/null </dev/null) || { printf unreadable; return 0; }
     printf '%s' "$json" | python3 -I -c '
-import json, sys
-ours, port, target = sys.argv[1], "8791", "http://127.0.0.1:8791"
-targets = {target, target + "/", "http://localhost:8791", "127.0.0.1:8791"}
+import base64, ipaddress, json, os, stat, sys
+from urllib.parse import urlsplit
+ours, saved_path = sys.argv[1], sys.argv[2]
+port, target = "8791", "http://127.0.0.1:8791"
 
 def part(value, key):
     found = value.get(key)
@@ -1844,21 +1868,85 @@ def part(value, key):
         raise ValueError(key)
     return found
 
+def to_adapter(value):
+    """A proxy or forward target on a loopback address and port 8791, with any scheme and path."""
+    if value is None or value == "":
+        return False
+    if not isinstance(value, str):
+        raise ValueError("target")
+    text = value.strip()
+    if text.isdigit():  # a bare port is on 127.0.0.1
+        return text == port
+    found = urlsplit(text if "://" in text else "http://" + text)
+    if found.port != int(port):
+        return False
+    host = (found.hostname or "").rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
 def scan(config):
-    """(the port is used, something on it reaches the adapter)"""
+    """(the port is used, something on any port reaches the adapter)"""
     tcp, web, funnel = part(config, "TCP"), part(config, "Web"), part(config, "AllowFunnel")
     used, reaches = port in tcp, False
-    if used and part(tcp, port).get("TCPForward") in targets:
-        reaches = True
+    for number in tcp:
+        reaches = to_adapter(part(tcp, number).get("TCPForward")) or reaches
     for name in web:
-        if name.endswith(":" + port):
-            used = True
-            for handler in part(part(web, name), "Handlers").values():
-                if not isinstance(handler, dict):
-                    raise ValueError("handler")
-                reaches = reaches or handler.get("Proxy") in targets
+        used = used or name.endswith(":" + port)
+        for handler in part(part(web, name), "Handlers").values():
+            if not isinstance(handler, dict):
+                raise ValueError("handler")
+            reaches = to_adapter(handler.get("Proxy")) or reaches
     used = used or any(name.endswith(":" + port) and on for name, on in funnel.items())
     return used, reaches
+
+def entries(value):
+    return value.values() if isinstance(value, dict) else ()
+
+def saved_targets(config):
+    if not isinstance(config, dict):
+        return
+    for entry in entries(config.get("TCP")):
+        if isinstance(entry, dict):
+            yield entry.get("TCPForward")
+    for server in entries(config.get("Web")):
+        if isinstance(server, dict):
+            for handler in entries(server.get("Handlers")):
+                if isinstance(handler, dict):
+                    yield handler.get("Proxy")
+    for key in ("Foreground", "Services"):
+        for inner in entries(config.get(key)):
+            yield from saved_targets(inner)
+
+def saved():
+    """A handler to the adapter in any account configuration that tailscaled keeps on disk."""
+    try:
+        handle = os.open(saved_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(handle, "rb") as stream:
+            found = os.fstat(stream.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_size > 4 << 20:
+                return False
+            stored = json.loads(stream.read(4 << 20))
+        configs = [value for key, value in stored.items() if key.startswith("_serve/")]
+    except Exception:
+        return False
+    for config in configs:
+        try:
+            if isinstance(config, str):
+                config = json.loads(base64.b64decode(config, validate=True))
+            for value in saved_targets(config):
+                try:
+                    if to_adapter(value):
+                        return True
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+    return False
 
 try:
     data = json.load(sys.stdin)
@@ -1882,22 +1970,26 @@ try:
              and web[ours] == {"Handlers": {"/": {"Proxy": target}}}
              and not any(n.endswith(":" + port) and on for n, on in funnel.items()))
     if exact:
-        print("ours", end="")
-    elif not used and not elsewhere:
-        print("free", end="")
+        answer = "ours"
+    elif reaches:
+        answer = "tangled"
     else:
-        print("tangled" if reaches else "other", end="")
+        answer = "other" if used or elsewhere else "free"
+        if saved():
+            answer = "saved"
+    print(answer, end="")
 except Exception:
     print("unreadable", end="")
-' "$1" 2>/dev/null || printf unreadable
+' "$1" "$SYSTEM_ROOT/var/lib/tailscale/tailscaled.state" 2>/dev/null || printf unreadable
 }
 
 # The same, asked again a few times while it cannot be told. For the steps that decide about the port.
 mcp_serve_state_sure() {
-    local state try=1
+    local state try=1 began=$SECONDS
     while :; do
         state=$(mcp_serve_state "$1")
-        if [ "$state" != unreadable ] || [ "$try" -ge "$MCP_STATUS_TRIES" ]; then break; fi
+        if [ "$state" != unreadable ] || [ "$try" -ge "$MCP_STATUS_TRIES" ] ||
+           [ $((SECONDS - began)) -ge "$MCP_STATUS_LIMIT" ]; then break; fi
         sleep "$MCP_STATUS_PAUSE" || break
         try=$((try + 1))
     done
@@ -1907,7 +1999,7 @@ mcp_serve_state_sure() {
 # $1: the recorded NAME:8791. `tailscale serve` acts under the machine's current name only.
 mcp_rename_hint() {
     local current='' rest=''
-    IFS='|' read -r current rest <<<"$(remote_status_line 2>/dev/null)" || true
+    IFS='|' read -r current rest <<<"$(remote_status_line 3 2>/dev/null)" || true
     [ -n "$current" ] && [ "$current:$MCP_PORT" != "$1" ] || return 0
     echo "This boat's tailnet name has changed (from ${1%:*} to $current). If the old address stays: rename the machine back in the Tailscale admin console, run sudo vesselstackctl agent-mcp disable, then rename it again." >&2
 }
@@ -1917,6 +2009,7 @@ mcp_rename_hint() {
 # or serves something else, or Tailscale is gone altogether. 1: that could not be confirmed; the record is kept.
 mcp_unpublish() {
     local name state
+    MCP_SEEN_STATE=''
     mcp_recorded || return 0
     # Without a readable record tailscale is asked without a name: nothing is then "ours", so nothing is removed.
     name=$(mcp_record_read) || name=''
@@ -1934,8 +2027,17 @@ mcp_unpublish() {
         case "$state" in
             free) ;;
             other) echo "Note: port $MCP_PORT on the tailnet now serves something that is not VesselStack's; it was left as it is." >&2 ;;
-            *) echo "Could not confirm that ${name:-the address in the unreadable record $MCP_SERVE_RECORD} is no longer published on the tailnet (state: $state). Check: tailscale serve status. To remove it by hand: sudo tailscale serve --https=$MCP_PORT off" >&2
-               [ -z "$name" ] || mcp_rename_hint "$name"
+            *) MCP_SEEN_STATE=$state
+               echo "Could not confirm that ${name:-the address in the unreadable record $MCP_SERVE_RECORD} is no longer published on the tailnet (state: $state)." >&2
+               if [ "$state" = saved ]; then
+                   mcp_saved_words "sudo vesselstackctl agent-mcp disable" >&2
+                   echo >&2
+               elif mcp_ts_running; then
+                   echo "Check: tailscale serve status. To remove it by hand, with Tailscale connected: sudo tailscale serve --https=$MCP_PORT off" >&2
+                   [ -z "$name" ] || mcp_rename_hint "$name"
+               else
+                   echo "Connect Tailscale (sudo tailscale up), then run this again." >&2
+               fi
                return 1 ;;
         esac
     fi
@@ -2058,11 +2160,15 @@ mcp_enable_rollback() {
                left="$left the tailnet handler on port $MCP_PORT (check: tailscale serve status);" ;;
         esac
     fi
-    if [ "$tried_unpublish" -eq 1 ] && [ "$old_state" = ours ] && [ "$(mcp_serve_state_sure "$old_record")" = free ] &&
-       mcp_socket_held; then
-        maybe_left=$old_record
-        timeout 60 tailscale serve --bg "--https=$MCP_PORT" "http://127.0.0.1:$MCP_PORT" </dev/null >/dev/null 2>&1 ||
-            left="$left the tailnet address is no longer published;"
+    if [ "$tried_unpublish" -eq 1 ] && [ "$old_state" = ours ]; then
+        state=$(mcp_serve_state_sure "$old_record")
+        if [ "$state" = free ] && mcp_socket_held; then
+            maybe_left=$old_record
+            timeout 60 tailscale serve --bg "--https=$MCP_PORT" "http://127.0.0.1:$MCP_PORT" </dev/null >/dev/null 2>&1 ||
+                left="$left the tailnet address is no longer published;"
+        elif [ "$state" != ours ]; then
+            left="$left the tailnet address may no longer be published (check: tailscale serve status);"
+        fi
     fi
     if [ -n "$old_record" ]; then
         mcp_write_line "$MCP_SERVE_RECORD" 600 '' "$old_record" || left="$left the record $MCP_SERVE_RECORD;"
@@ -2118,7 +2224,7 @@ mcp_enable_rollback() {
             2) left="$left port $MCP_PORT is still held;" ;;
             *) released=0
                mcp_hold || true
-               left="$left the tailnet may still point at port $MCP_PORT (run: sudo tailscale serve --https=$MCP_PORT off);" ;;
+               left="$left the tailnet may still point at port $MCP_PORT (with Tailscale connected, run: sudo tailscale serve --https=$MCP_PORT off);" ;;
         esac
     elif ! mcp_socket_held && mcp_recorded && ! mcp_unpublish; then
         left="$left the tailnet may still point at port $MCP_PORT, which is not held;"
@@ -2281,6 +2387,7 @@ mcp_enable() {
         case "$old_state" in
             free|ours) ;;
             unreadable) echo "What tailscale already serves could not be read, so nothing was published. Check: tailscale serve status. Nothing was changed." >&2; return 1 ;;
+            saved) mcp_saved_words "sudo vesselstackctl agent-mcp enable" >&2; echo " Nothing was changed." >&2; return 1 ;;
             *) echo "Port $MCP_PORT on the tailnet is already used by something VesselStack did not set up (check: tailscale serve status). Nothing was changed." >&2; return 1 ;;
         esac
     elif [ -n "$old_record" ] && command -v tailscale >/dev/null 2>&1; then
@@ -2381,8 +2488,9 @@ mcp_status() {
         else
             state=unreadable
             ! command -v tailscale >/dev/null 2>&1 || state=$(mcp_serve_state "$name")
+            MCP_SEEN_STATE=$state
             if [ "$state" = ours ]; then published=true; address="https://$name/mcp"
-            elif ! command -v tailscale >/dev/null 2>&1; then
+            elif ! command -v tailscale >/dev/null 2>&1 || [ "$state" = saved ] || ! mcp_ts_running; then
                 problem="The tailnet address cannot be checked. $(mcp_finish_words 'sudo vesselstackctl agent-mcp disable')"
             else problem="The tailnet address is not published as recorded (state: $state). Run: sudo vesselstackctl agent-mcp enable"
             fi
@@ -2562,7 +2670,15 @@ mcp_uninstall_withdraw() {
     echo "Uninstall stopped: it could not be confirmed that the tailnet no longer points at port $MCP_PORT on this computer. $keys, and $off. Nothing else was removed." >&2
     mcp_hold_and_say
     echo "Finish in one of two ways, then run the uninstall again:" >&2
-    echo "  - run: sudo tailscale serve --https=$MCP_PORT off" >&2
+    if ! command -v tailscale >/dev/null 2>&1; then
+        echo "  - install Tailscale again (sudo vesselstackctl remote enable)" >&2
+    elif [ "$MCP_SEEN_STATE" = saved ]; then
+        echo "  - switch to the Tailscale account that holds the address (sudo tailscale switch), then run: sudo vesselstackctl agent-mcp disable" >&2
+    elif mcp_ts_running; then
+        echo "  - with Tailscale connected, run: sudo tailscale serve --https=$MCP_PORT off" >&2
+    else
+        echo "  - Connect Tailscale (sudo tailscale up), then run this again" >&2
+    fi
     echo "  - or remove Tailscale completely from this computer, including its saved state (/var/lib/tailscale)" >&2
     return 1
 }
@@ -6750,11 +6866,11 @@ name = str(me.get("DNSName") or "").rstrip(".")
 print("%s|%s|%s" % (name, data.get("BackendState") or "", ",".join(str(i) for i in (data.get("TailscaleIPs") or []))))
 '
 
-# remote_status_line: "name|state|ips"; empty fields when tailscale is absent or silent.
+# remote_status_line [SECONDS]: "name|state|ips"; empty fields when tailscale is absent or silent.
 remote_status_line() {
     command -v tailscale >/dev/null 2>&1 || { printf '||\n'; return 0; }
     local json
-    json=$(timeout 5 tailscale status --json 2>/dev/null) || json='{}'
+    json=$(timeout "${1:-5}" tailscale status --json 2>/dev/null) || json='{}'
     printf '%s' "$json" | python3 -I -c "$REMOTE_PARSE" 2>/dev/null || printf '||\n'
 }
 

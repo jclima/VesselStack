@@ -946,7 +946,7 @@ Connected AI apps, command line (run with `sudo vesselstackctl`):
 |---|---|
 | `agent-mcp status [--json]` | Mode, Boat lookups, what apps get, service, address and each app's key. Takes no lifecycle lock and never prints a key |
 | `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
-| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone (Tailscale not answering, or only partly removed) the port stays held and it exits 1; finish as it says, then run it again. With Tailscale removed altogether, saved state included, it completes |
+| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone (Tailscale not connected or not answering, only partly removed, or the address saved under another Tailscale account) the port stays held and it exits 1; finish as it says (connect Tailscale first: `tailscale serve ... off` fails offline), then run it again. With Tailscale removed altogether, saved state included, it completes |
 | `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
 | `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
 
@@ -3846,7 +3846,8 @@ stopped (for example because Docker was removed), uninstall warns and continues.
 
 With [connected apps](../README.md#connecting-your-own-ai-app-not-usable-yet), uninstall removes their tailnet
 address before anything else. If that cannot be confirmed, it deletes their access keys, turns them off, keeps port
-8791 held and stops with an error, removing nothing else. Run `sudo tailscale serve --https=8791 off`, or remove
+8791 held and stops with an error, removing nothing else. With Tailscale connected (`sudo tailscale up`), run
+`sudo tailscale serve --https=8791 off`, or remove
 Tailscale completely including its saved state (`/var/lib/tailscale`), then run the uninstall again.
 
 After verifying an off-boat backup, default-path installations can also remove

@@ -920,9 +920,13 @@ sudo vesselstackctl agent-mcp disable
   would close the socket; a failing adapter is retried every 10 seconds. The socket starts before `tailscaled`.
 - **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet handler and
   confirm it is gone before the port is given back. The port is given back only when nothing was recorded, when
-  Tailscale says it serves nothing or something else there, or when Tailscale is gone altogether (no program, no
-  `tailscaled` unit, no saved state). Otherwise it stays held, the mode is off everywhere, the command exits
-  non-zero and says how to finish: `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`.
+  Tailscale is connected and says nothing there reaches the adapter, or when Tailscale is gone altogether (no
+  program, no `tailscaled` unit, no saved state). A handler on any tailnet port that points at port 8791 on this
+  computer counts, also one saved under another Tailscale account. Otherwise it stays held, the mode is off
+  everywhere, the command exits non-zero and says how to finish. An offline boat: connect Tailscale
+  (`sudo tailscale up`) and run it again. With Tailscale connected:
+  `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`. Another account:
+  `sudo tailscale switch` to it and run `disable` again, or remove Tailscale completely.
   A restore then does not start and keeps the keys. Uninstall removes the address first; if it cannot, it deletes
   the keys, holds the port and stops with nothing else removed, with or without `--purge-data`. Remove the address
   as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again. A restore that

@@ -193,13 +193,21 @@ fake = os.environ["FAKE"]
 args = sys.argv[1:]
 open(fake + "/calls.log", "a").write("tailscale %s\n" % " ".join(args))
 path = fake + "/serve.json"
+# No network map (offline after a reboot, or `tailscale down`): not Running, an empty serve status with exit 0, no
+# change possible. serve.json, the saved configuration, is left as it is and answers again when back online.
+no_netmap = os.environ.get("FAKE_TS_NO_NETMAP") or os.path.exists(fake + "/no-netmap")
 if args[:2] == ["status", "--json"]:
-    print(json.dumps({"BackendState": os.environ.get("FAKE_TS_STATE", "Running"),
-                      "Self": {"DNSName": "boat.example-tailnet.ts.net.", "Online": True},
+    print(json.dumps({"BackendState": "Starting" if no_netmap else os.environ.get("FAKE_TS_STATE", "Running"),
+                      "Self": {"DNSName": "boat.example-tailnet.ts.net.", "Online": not no_netmap},
                       "TailscaleIPs": ["100.64.0.1"]}))
     sys.exit(0)
 if args[:1] != ["serve"]:
     sys.exit(0)
+if no_netmap:
+    if args[1:] == ["status", "--json"]:
+        print("{}")
+        sys.exit(0)
+    sys.exit("netMap is nil")
 if args[1:] == ["status", "--json"]:
     if os.environ.get("FAKE_TS_UNREADABLE"):
         sys.exit(1)
@@ -231,6 +239,8 @@ json.dump(config, open(path, "w"))
 if "--bg" in args and os.environ.get("FAKE_TS_PUBLISH_THEN_FAIL"):  # published, but reported as failed
     sys.exit(1)
 if "--bg" in args:
+    if os.environ.get("FAKE_TS_LOSE_NETMAP"):  # the network goes away right after the publish
+        open(fake + "/no-netmap", "w").close()
     if os.environ.get("FAKE_TS_BREAK_RECORD"):
         os.makedirs("/var/lib/vesselstack/agent-mcp-serve/x", exist_ok=True)
     wanted = os.environ.get("FAKE_SIGNAL", "")
@@ -741,6 +751,198 @@ done
 ok agent-mcp disable
 echo "ok - unreadable status and record"
 
+# --- Tailscale without a network map ----------------------------------------------------------------
+# The handler stays saved while tailscale says it serves nothing: the port and the record or intent are kept.
+waiting() {
+    kept "$1"
+    [ -f "$RECORD" ] || [ -f "$RECORD.intent" ] || fail "$1: the record and the intent are both gone"
+    cmp -s "$T/ours" "$FAKE/serve.json" || fail "$1: the saved handler changed"
+}
+connect='Connect Tailscale (sudo tailscale up), then run this again'
+ok agent-mcp enable
+cp "$FAKE/serve.json" "$T/ours"
+ok agent client add offline --json
+: > "$LOG"
+began=$SECONDS
+FAKE_TS_NO_NETMAP=1 refused agent-mcp disable
+[ $((SECONDS - began)) -lt 15 ] || fail "disable offline took $((SECONDS - began)) s"
+said "$connect"
+unsaid "serve --https=8791 off"
+waiting "disable offline"
+[ "$(changed)" -eq 0 ] && [ "$(mode)" = off ] && [ -f "$STORE/clients.json" ] || fail "disable offline: state"
+FAKE_TS_NO_NETMAP=1 ok agent-mcp status --json
+grep -q "$connect" "$T/out" || fail "status offline"
+ok agent-mcp disable
+assert_off "disable once back online"
+
+ok agent-mcp enable
+: > "$LOG"
+FAKE_TS_NO_NETMAP=1 refused remote disable
+said "$connect"
+waiting "remote disable offline"
+ok agent-mcp disable
+assert_off "disable online after remote disable offline"
+
+# A publish cut off by a power cut, then enable before the network is back.
+ok agent-mcp enable
+mv "$RECORD" "$RECORD.intent"
+: > "$LOG"
+FAKE_TS_NO_NETMAP=1 refused agent-mcp enable
+said "Nothing was changed"
+waiting "enable offline with an intent"
+[ -f "$RECORD.intent" ] && [ ! -e "$RECORD" ] || fail "enable offline: the intent was settled"
+ok agent-mcp enable
+[ -f "$RECORD" ] && [ ! -e "$RECORD.intent" ] || fail "enable online did not finish the publish"
+# The same for a switch to this computer only: nothing can be removed, so it is undone.
+: > "$LOG"
+FAKE_TS_NO_NETMAP=1 refused agent-mcp enable --local
+said "NOT turned on"
+waiting "enable --local offline"
+[ "$(mode)" = read ] || fail "enable --local offline: mode $(mode)"
+ok agent-mcp enable --local
+[ "$(serve)" = '{}' ] && [ ! -e "$RECORD" ] || fail "enable --local online"
+ok agent-mcp disable
+
+# The network goes away right after the publish: the rollback keeps what it could not confirm.
+: > "$LOG"
+FAKE_TS_LOSE_NETMAP=1 refused agent-mcp enable
+said "could not be put back completely"
+cp "$FAKE/serve.json" "$T/ours"
+waiting "enable rollback offline"
+rm "$FAKE/no-netmap"
+ok agent-mcp disable
+assert_off "disable after an offline rollback"
+
+ok agent-mcp enable
+ok agent client add tablet --json
+: > "$LOG"
+FAKE_TS_NO_NETMAP=1 refused uninstall
+said "Uninstall stopped"
+said "$connect"
+waiting "uninstall offline"
+[ -d "$ROOT" ] && [ -f "$UNITS/vesselstack-chat.service" ] || fail "uninstall offline removed something"
+ok uninstall
+[ ! -e "$UNITS/vesselstack-agent-mcp.socket" ] && [ ! -e "$RECORD" ] && [ "$(serve)" = '{}' ] || fail "uninstall online"
+install_boat
+echo "ok - offline tailscale"
+
+# --- anything that reaches the adapter --------------------------------------------------------------
+web() { printf '{"TCP":{"%s":{"HTTPS":true}},"Web":{"boat.example-tailnet.ts.net:%s":{"Handlers":{"%s":{"Proxy":"%s"}}}}}' "$@"; }
+for handler in "$(web 8791 8791 / http://127.0.0.1:8791/mcp)" "$(web 8791 8791 / http://localhost:8791/)" \
+    "$(web 8791 8791 / https+insecure://127.0.0.1:8791)" '{"TCP":{"8791":{"TCPForward":"localhost:8791"}}}' \
+    '{"TCP":{"8791":{"TCPForward":"[::1]:8791"}}}' "$(web 8791 8791 /x http://127.9.9.9:8791)" \
+    "$(web 443 443 / http://127.0.0.1:8791)"; do
+    ok agent-mcp enable
+    printf '%s\n' "$handler" > "$FAKE/serve.json"
+    : > "$LOG"
+    refused agent-mcp disable
+    said "state: tangled"
+    kept "reaching the adapter: $handler"
+    [ -f "$RECORD" ] && [ "$(changed)" -eq 0 ] || fail "reaching the adapter: $handler: state"
+    rm "$FAKE/serve.json"
+    ok agent-mcp disable
+    assert_off "after $handler"
+done
+# Our handler next to another route to the adapter: ours goes, the port stays.
+ok agent-mcp enable
+python3 -I - "$FAKE/serve.json" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config["TCP"]["443"] = {"HTTPS": True}
+config["Web"]["boat.example-tailnet.ts.net:443"] = {"Handlers": {"/": {"Proxy": "http://localhost:8791"}}}
+json.dump(config, open(sys.argv[1], "w"))
+PY
+: > "$LOG"
+refused agent-mcp disable
+kept "a second route"
+grep -q 'serve --https=8791 off' "$LOG" || fail "a second route: our handler was not removed"
+rm "$FAKE/serve.json"
+ok agent-mcp disable
+# Another address or port is not the adapter: left alone, and the port given back.
+for handler in "$(web 8791 8791 / http://192.168.1.5:8791)" "$(web 8791 8791 / http://127.0.0.1:18791)"; do
+    ok agent-mcp enable
+    printf '%s\n' "$handler" > "$FAKE/serve.json"
+    ok agent-mcp disable
+    [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] && [ "$(serve)" = "$handler" ] || fail "not the adapter: $handler"
+    rm "$FAKE/serve.json"
+done
+echo "ok - reaches the adapter"
+
+# --- the saved state --------------------------------------------------------------------------------
+TS_STATE=/var/lib/tailscale/tailscaled.state
+mkdir -p "${TS_STATE%/*}"
+# $1: base64 or plain. $2...: one serve configuration for each saved account.
+saved_state() {
+    python3 -I - "$TS_STATE" "$@" <<'PY'
+import base64, json, sys
+path, form, *configs = sys.argv[1:]
+stored = {"_current-profile": base64.b64encode(b"profile-0").decode()}
+for number, text in enumerate(configs):
+    stored["_serve/%d" % number] = base64.b64encode(text.encode()).decode() if form == "base64" else json.loads(text)
+json.dump(stored, open(path, "w"))
+PY
+}
+theirs=$(web 8791 8791 / http://127.0.0.1:8791)
+for form in base64 plain; do
+    ok agent-mcp enable
+    rm "$FAKE/serve.json"  # this account serves nothing; another one has the handler
+    saved_state "$form" "$(web 8791 8791 / http://127.0.0.1:9999)" "$theirs"
+    : > "$LOG"
+    refused agent-mcp disable
+    said "saved under another Tailscale account"
+    said "sudo tailscale switch"
+    unsaid "serve --https=8791 off"
+    kept "saved under another account ($form)"
+    [ -f "$RECORD" ] || fail "saved ($form): record gone"
+    ok agent-mcp status --json
+    grep -q 'saved under another Tailscale account' "$T/out" || fail "saved ($form): status"
+    mv "$RECORD" "$RECORD.intent"
+    refused agent-mcp enable
+    said "saved under another Tailscale account"
+    [ -f "$RECORD.intent" ] || fail "saved ($form): the intent was dropped"
+    refused uninstall
+    said "sudo tailscale switch"
+    kept "uninstall, saved under another account ($form)"
+    install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+    rm "$TS_STATE"
+    ok agent-mcp disable
+    assert_off "saved ($form), account removed"
+done
+# A handler on another port of a saved account counts too.
+ok agent-mcp enable
+saved_state base64 "$(web 443 443 / http://localhost:8791/mcp)"
+refused agent-mcp disable
+said "saved under another Tailscale account"
+rm "$TS_STATE"
+ok agent-mcp disable
+# It only ever vetoes: a state file that proves nothing blocks nothing.
+for kind in nothing-of-ours garbage encrypted link fifo folder bad-entry; do
+    ok agent-mcp enable
+    case "$kind" in
+        nothing-of-ours) saved_state base64 "$(web 8791 8791 / http://127.0.0.1:9999)" ;;
+        garbage) echo 'not json' > "$TS_STATE" ;;
+        encrypted) echo '{"nonce":"AAAA","data":"BBBB"}' > "$TS_STATE" ;;
+        link) saved_state base64 "$theirs"; mv "$TS_STATE" "$T/linked-state"; ln -s "$T/linked-state" "$TS_STATE" ;;
+        fifo) mkfifo "$TS_STATE" ;;
+        folder) mkdir "$TS_STATE" ;;
+        bad-entry) echo '{"_serve/0":"%%%","_serve/1":7}' > "$TS_STATE" ;;
+    esac
+    ok agent-mcp disable
+    assert_off "saved state: $kind"
+    rm -rf "${TS_STATE:?}"
+done
+# A damaged entry does not hide the one beside it.
+ok agent-mcp enable
+saved_state base64 "$theirs"
+sed -i 's|"_serve/0"|"_serve/bad": "%%%", "_serve/0"|' "$TS_STATE"
+refused agent-mcp disable
+said "saved under another Tailscale account"
+rm "$TS_STATE"
+ok agent-mcp disable
+ok agent-mcp enable
+ok agent-mcp disable
+echo "ok - saved state"
+
 # Without the tailscale program: released only when its unit and saved state are gone as well.
 ok agent-mcp enable
 mv "$BIN/tailscale" "$T/tailscale.away"
@@ -797,6 +999,14 @@ cp "$REPO_ROOT/scripts/lib/restore_journal.py" /usr/local/libexec/vesselstack/
 install -d "$ROOT/scripts"
 cp "$REPO_ROOT/scripts/vesselstackctl" "$ROOT/scripts/"
 ok backup "$T/restore-backups"
+# Offline: the restore does not start.
+cp "$FAKE/serve.json" "$T/ours"
+: > "$LOG"
+FAKE_TS_NO_NETMAP=1 refused restore "$T"/restore-backups/*.tar.gz --yes --skip-installer --foreground
+said "Nothing was restored"
+said "$connect"
+waiting "restore offline"
+[ -f "$RECORD" ] && [ -f "$STORE/clients.json" ] || fail "restore offline: record or keys gone"
 : > "$LOG"
 FAKE_FAIL='start vesselstack-chat.service' refused restore "$T"/restore-backups/*.tar.gz --yes --skip-installer --foreground
 said "previous trees were restored"

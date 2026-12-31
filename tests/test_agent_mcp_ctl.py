@@ -27,7 +27,8 @@ FUNCTIONS = "\n".join(function(name) for name in (
     "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
     "mcp_serve_state_sure", "mcp_tailscale_absent", "mcp_unpublish", "mcp_rename_hint", "mcp_release",
     "mcp_restore_revoke", "mcp_restore_prepare", "mcp_rollback_off", "mcp_enable_rollback", "mcp_write_line",
-    "mcp_finish_words", "mcp_finish_hint", "mcp_mode", "mcp_on", "mcp_chat_value", "env_file_value", "set_env_key"))
+    "mcp_finish_words", "mcp_finish_hint", "mcp_ts_running", "mcp_saved_words", "remote_status_line", "mcp_mode", "mcp_on", "mcp_chat_value", "env_file_value", "set_env_key"))
+REMOTE_PARSE = CTL[CTL.index("\nREMOTE_PARSE='") + 1:CTL.index("\n'\n", CTL.index("\nREMOTE_PARSE='")) + 3]
 SOCKET, SERVICE = "vesselstack-agent-mcp.socket", "vesselstack-agent-mcp.service"
 RELEASED = f"systemctl disable --now {SOCKET} {SERVICE}"
 
@@ -56,12 +57,14 @@ class Controller(unittest.TestCase):
             f'MCP_STORE_DIR="{self.store}"; MCP_SERVE_RECORD="{self.record}"; MCP_SERVE_INTENT="{self.record}.intent"; MCP_PORT=8791',
             f'MCP_CHAT_UNIT="{self.chat}"; SYSTEMD_DIR="{self.units}"; ENV_FILE="{self.env}"',
             f'MCP_UNIT={SERVICE}; MCP_SOCKET={SOCKET}; MCP_USER=vesselstack-agent; SYSTEM_ROOT="{self.base}"',
-            'MCP_STATUS_TRIES=3; MCP_STATUS_PAUSE=0',
+            'MCP_STATUS_TRIES=3; MCP_STATUS_PAUSE=0; MCP_STATUS_LIMIT=5; MCP_SEEN_STATE=',
+            REMOTE_PARSE,
             f'systemctl() {{ if [ "$1" = show ]; then echo not-found; else echo "systemctl $*" >> "{self.log}"; fi; }}',
             'timeout() { shift; "$@"; }',
             # GNU chown/chmod --reference are not on every test machine.
             'chown() { :; }; chmod() { :; }',
-            f'tailscale() {{ if [ "$2" = status ]; then cat "{self.serve}"; else echo "tailscale $*" >> "{self.log}"; '
+            f'tailscale() {{ if [ "$1" = status ]; then echo \'{{"BackendState": "Running"}}\'; '
+            f'elif [ "$2" = status ]; then cat "{self.serve}"; else echo "tailscale $*" >> "{self.log}"; '
             f'echo "{{}}" > "{self.serve}"; fi; }}',
             FUNCTIONS,
             # What these do is the whole controller's test; here only the order counts.
