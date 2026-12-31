@@ -1684,9 +1684,11 @@ mcp_no_store() {
 }
 # 0: no access key works any more. 1: that could not be done.
 mcp_revoke_all() {
-    if mcp_no_store; then return 0; fi
-    [ ! -L "$MCP_STORE_DIR" ] || { echo "$MCP_STORE_DIR is a symbolic link; it was not followed." >&2; return 1; }
-    mcp_admin revoke-all >/dev/null
+    if ! mcp_no_store; then
+        [ ! -L "$MCP_STORE_DIR" ] || { echo "$MCP_STORE_DIR is a symbolic link; it was not followed." >&2; return 1; }
+        mcp_admin revoke-all >/dev/null || return 1
+    fi
+    MCP_APPS_LEFT=0   # a removal an earlier step reported as failed has now happened
 }
 # A removal of every app that a passphrase change left behind (the marker is in common/vesselstack_auth.py).
 mcp_removal_pending() { [ -e "$MCP_STORE_DIR/apps-to-be-removed" ] || [ -L "$MCP_STORE_DIR/apps-to-be-removed" ]; }
@@ -12288,8 +12290,11 @@ case "$command" in
     lan) lan_stack "$@" ;;
     panel-access) panel_access "$@" ;;
     access) access_command "$@"
-        # A later `revoke-all` in the same switch may have finished the job.
-        if [ "${MCP_APPS_LEFT:-0}" -ne 0 ] && mcp_removal_pending; then exit 1; fi ;;
+        # Only a removal that was confirmed clears this; a missing marker proves nothing. One more try.
+        if [ "${MCP_APPS_LEFT:-0}" -ne 0 ] && ! mcp_revoke_all; then
+            echo "Connected AI apps were NOT removed. Run: sudo vesselstackctl agent client revoke --all" >&2
+            exit 1
+        fi ;;
     ha-http) ha_http_command "$@" ;;
     ha-setup) ha_setup_command "$@" ;;
     ha-influx) ha_influx_command "$@" ;;

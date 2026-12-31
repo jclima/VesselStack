@@ -945,7 +945,7 @@ sudo vesselstackctl agent-mcp disable
 - **A removal that did not finish.** While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists no key
   works and none can be added. The next `vesselstackctl` command that changes something, or the Control Panel
   starting, finishes it; `sudo vesselstackctl agent client revoke --all` does it at once. The passphrase change
-  stands either way; a command whose removal failed says so and exits non-zero (5 for `passphrase`). Boat Chat's own
+  stands either way; a command whose removal failed says so and exits non-zero (5 for `passphrase`). A sign-in mode switch tries such a removal once more before it ends. Boat Chat's own
   passphrase alone removes nothing. `passphrase set-hash` with `--if-unset` before the scope no longer crashes after
   storing.
 - **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.

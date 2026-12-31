@@ -186,6 +186,29 @@ class Store(unittest.TestCase):
 
 
 class Controller(unittest.TestCase):
+    def test_a_missing_marker_is_not_proof_that_apps_were_removed(self):
+        def function(name):
+            start = CTL.index(f"\n{name}() {{") + 1
+            return CTL[start:CTL.index("\n}\n", start) + 3]
+
+        start = CTL.index('    access) access_command "$@"')
+        branch = CTL[start:CTL.index(";;", start) + 2]
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "clients.json").write_text("{}")  # no removal marker beside it
+            for access, revoke, expected in (("MCP_APPS_LEFT=1", 3, (1, 1)), ("MCP_APPS_LEFT=1", 0, (0, 1)),
+                                             ("MCP_APPS_LEFT=1; mcp_revoke_all", 0, (0, 1)), (":", 3, (0, 0))):
+                log = Path(temp) / "log"
+                log.write_text("")
+                script = "\n".join([
+                    f'MCP_STORE_DIR="{temp}"', function("mcp_revoke_all"),
+                    function("mcp_no_store"),
+                    f'mcp_admin() {{ echo "$*" >> "{log}"; return {revoke}; }}',
+                    f"access_command() {{ {access}; }}",
+                    f"case access in\n{branch}\nesac",
+                ])
+                done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                self.assertEqual((done.returncode, len(log.read_text().splitlines())), expected, (access, done.stderr))
+
     def test_access_goes_on_when_only_the_removal_failed(self):
         start = CTL.index("\nauth_store_step() {") + 1
         step = CTL[start:CTL.index("\n}\n", start) + 3]
