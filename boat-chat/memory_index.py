@@ -17,6 +17,7 @@ import sqlite3
 import struct
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ DEFAULT_DB_PATH = STATE_DIR / "memory" / "boat_memory.sqlite"
 VECTOR_DIM = 384
 CHUNK_TARGET_CHARS = 1400
 CHUNK_OVERLAP_LINES = 3
+# Raise when the stored chunk text changes shape: source_hash() then differs and ensure() rebuilds once.
+INDEX_FORMAT = 2
 
 DEFAULT_DOC_PATHS = [
     REPO_ROOT / "BOAT_AGENT.md",
@@ -250,12 +253,28 @@ def chunk_markdown(path: Path) -> list[dict[str, Any]]:
     return chunks
 
 
+def _json_text_values(node: Any) -> Any:
+    """Strings as they read, so that stored text can be recognised and redacted.
+
+    Accents stay composed characters, not \\uXXXX escapes, and line breaks or tabs
+    become spaces: once encoded, "\\n" would put the letter n in front of a name.
+    """
+    if isinstance(node, dict):
+        return {_json_text_values(str(key)): _json_text_values(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_json_text_values(value) for value in node]
+    if not isinstance(node, str):
+        return node
+    node = node.encode("utf-8", "replace").decode("utf-8")  # a lone surrogate cannot be stored
+    return unicodedata.normalize("NFC", re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]+", " ", node))
+
+
 def chunk_json(path: Path) -> list[dict[str, Any]]:
     try:
         data = json.loads(path.read_text(errors="ignore"))
     except Exception:
         return []
-    text = json.dumps(data, indent=2, sort_keys=True)
+    text = json.dumps(_json_text_values(data), indent=2, sort_keys=True, ensure_ascii=False)
     return [
         {
             "source": "json",
@@ -289,6 +308,7 @@ def source_hash(paths: list[Path] | None = None) -> str:
             digest.update(str(doc_path).encode("utf-8") + b"\0")
             digest.update(doc_path.read_bytes() + b"\0")
     digest.update(configured_embedding_backend().encode("utf-8"))
+    digest.update(f"\0format:{INDEX_FORMAT}".encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -428,6 +448,38 @@ def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[st
     conn.close()
     results = sorted(scores.values(), key=lambda item: float(item["score"]), reverse=True)
     return results[:limit]
+
+
+def all_chunks(path: Path | None = None) -> list[dict[str, Any]]:
+    """Every stored chunk, for a caller that must do its own matching.  Empty without an index."""
+    target = path or db_path()
+    if not target.exists():
+        return []
+    conn = connect(target)
+    try:
+        if conn.execute("select 1 from sqlite_master where name = 'chunks'").fetchone() is None:
+            return []
+        rows = conn.execute("select source, path, line, title, text from chunks order by id").fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def rank_chunks(query: str, chunks: list[dict[str, Any]], limit: int) -> list[int]:
+    """Positions of the chunks that match, best first, from a throwaway index of exactly these texts."""
+    fts = fts_query(query)
+    if not fts or not chunks:
+        return []
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("create virtual table found using fts5(title, path, text, tokenize='porter unicode61')")
+        conn.executemany("insert into found (rowid, title, path, text) values (?, ?, ?, ?)",
+                         [(number, chunk["title"], chunk["path"], chunk["text"]) for number, chunk in enumerate(chunks)])
+        rows = conn.execute("select rowid from found where found match ? order by bm25(found), rowid limit ?",
+                            (fts, limit)).fetchall()
+        return [row[0] for row in rows]
+    finally:
+        conn.close()
 
 
 def status(path: Path | None = None) -> dict[str, Any]:

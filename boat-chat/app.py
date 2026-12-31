@@ -6,10 +6,12 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import csv
 import datetime as dt
 import hashlib
 import hmac
+import html
 import http.client
 import io
 import ipaddress
@@ -21,6 +23,7 @@ import shlex
 import socket
 import socketserver
 import sqlite3
+import string
 import subprocess
 import sys
 import tempfile
@@ -263,17 +266,73 @@ BRIDGE_LOCATION_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 MMSI_TEXT_RE = re.compile(r"(?i)(mmsi\D{0,3})\d{9}")
+# "lat 48.1", "mlon=-123.4", '"latitude": 48.1' and "gps_latitude: 48.1".  "long" needs a colon or "=".
 COORD_LABEL_RE = re.compile(
-    r"(?i)\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\b[\s:=]+[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*°)?(?:\s*[NSEW]\b)?"
+    r"""(?i)(?<![a-z])(?:m?lat(?:itude)?|m?lon(?:gitude)?|lng|center[xy](?=:)|long(?=["'\\]*\s*[:=]))"""
+    r"""(?:_?deg(?:rees)?)?(?![a-z])["'\\]*(?:[\s:=>]+|\s+(?:is|of|at)\s+|\s{0,3}\(\s{0,3})["'\\]*"""
+    r"""[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"""
 )
+# NMEA ddmm.mmmm with its hemisphere, map links that split the two halves, and a named grid square.
+_NMEA_GAP = r"\s{0,3},?\s{0,3}"  # bounded, so that a long run of spaces is read once
+_NMEA_LAT = rf"(?:\d{{1,2}}[0-5]\d\.\d+{_NMEA_GAP}[NS](?![a-z])|(?<![a-z])[NS]{_NMEA_GAP}\d{{1,2}}[0-5]\d\.\d+)"
+_NMEA_LON = rf"(?:\d{{1,3}}[0-5]\d\.\d+{_NMEA_GAP}[EW](?![a-z])|(?<![a-z])[EW]{_NMEA_GAP}\d{{1,3}}[0-5]\d\.\d+)"
+# Degrees, minutes and perhaps seconds joined by hyphens, as in "48-07.4N".
+_DASHED = r"\d{1,3}-[0-5]\d(?:-[0-5]\d)?(?:[.,]\d+)?['\u2032\u2033\"]{0,2}"
+_DASHED_FINE = r"-[0-5]\d(?:[.,]\d+|-[0-5]\d(?:[.,]\d+)?)['\u2032\u2033\"]{0,2}"  # after the degrees
+# With a comma between or the hemisphere first, and joined by hyphens: capitals only, as "12.5 s" is a time.
+_BETWEEN = r"\s{0,3}[,;/]?\s{0,3}"
+# Both halves joined by hyphens.  Looked for before any lone half, so that one half is never taken alone.
+_DASHED_PAIRS = "|".join(
+    form for one, other in (("(?-i:[NS])", "(?-i:[EW])"), ("(?-i:[EW])", "(?-i:[NS])")) for form in (
+        rf"(?<![\w.-]){_DASHED}\s{{0,3}}{one}{_BETWEEN}{_DASHED}\s{{0,3}}{other}(?![A-Za-z])",
+        rf"(?<![A-Za-z]){one}\s{{0,3}}{_DASHED}{_BETWEEN}{other}\s{{0,3}}{_DASHED}(?!\w)"))
+COORD_SOURCE_RE = re.compile(
+    rf"(?i)(?<![\d.])(?:{_NMEA_LAT}[\s,;/]*{_NMEA_LON}|{_NMEA_LON}[\s,;/]*{_NMEA_LAT})(?!\d)"
+    rf"|{_DASHED_PAIRS}"
+    # A lone NMEA half with three or more minute decimals: either case, two or three digits of degrees.
+    rf"|(?<![\d.])\d{{2,3}}[0-5]\d\.\d{{3,}}{_NMEA_GAP}[NSEW](?![A-Za-z])"
+    rf"|(?<![A-Za-z'\u2019])[NSEW]{_NMEA_GAP}\d{{2,3}}[0-5]\d\.\d{{3,}}(?!\d|\.\d)"
+    # A lone NMEA half: ddmm with N or S, dddmm with E or W, in capitals, so that "1234.5 W" stays power.
+    rf"|(?<![\d.])(?-i:\d{{2}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[NS]|\d{{3}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[EW])(?![A-Za-z])"
+    # One half joined by hyphens with decimals or seconds, hemisphere after or before.  As with NMEA, two
+    # digits of degrees with N or S and three with E or W, so that "10-12.5 W" stays a power range.
+    rf"|(?<![\w.-])(?:\d{{2}}{_DASHED_FINE}\s{{0,3}}(?-i:[NS])|\d{{3}}{_DASHED_FINE}\s{{0,3}}(?-i:[EW]))(?![A-Za-z])"
+    rf"|(?<![A-Za-z])(?:(?-i:[NS])\s{{0,3}}\d{{2}}{_DASHED_FINE}|(?-i:[EW])\s{{0,3}}\d{{3}}{_DASHED_FINE})(?![\w-])"
+    # Any other lone half joined by hyphens: with seconds, joined to its hemisphere, or hemisphere first.
+    # Only "10-12 W" and "10-12.5 W", a range of power, stay; so does a wind such as "W 10-15 kn".
+    rf"|(?<![\w.-])(?:\d{{1,3}}-[0-5]\d-[0-5]\d(?:[.,]\d+)?['\u2032\u2033\"]{{0,2}}\s{{0,3}}|{_DASHED})(?-i:[NSEW])(?![A-Za-z])"
+    rf"|(?<![A-Za-z'\u2019])(?-i:[NSEW])(?!\s{{1,3}}\d{{1,3}}-\d\d\s{{0,3}}(?:kn|kts?|knots|mph|m/s)\b)\s{{0,3}}{_DASHED}(?![\w-])"
+    r"|(?<=cp=)[-+]?\d{1,3}\.\d+(?:~|%7E)[-+]?\d{1,3}\.\d+"  # a Bing map link
+    r"|![1-4]d-?\d{1,3}\.\d+|(?<=#map=)\d{1,2}/-?\d{1,2}\.\d+/-?\d{1,3}\.\d+"
+    r"""|\b(?:maidenhead|grid\s*(?:square|locator)|locator|qth)\b[\s:=#"']*(?:is\s+)?[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?\b"""
+)
+# Once one half of a position is gone, the number beside it is the other half.
+_PARTNER_VALUE = (
+    # A half joined by hyphens: with a hemisphere on either side, or with decimals or seconds.
+    rf"(?<![\w.-])(?:(?-i:[NSEW])\s{{0,3}}{_DASHED}(?![\w-])|{_DASHED}\s{{0,3}}(?-i:[NSEW])(?![A-Za-z])"
+    rf"|\d{{1,3}}{_DASHED_FINE}(?![\w-]))|"
+    r"(?:\b[NSEW]\s*)?(?<![\w.,])(?:[-+]\d{1,3}[.,]\d+|\d{1,3}[.,]\d{2,}|\d{1,3}[.,]\d+(?=\s*[\u00b0\u00ba\u02da]?\s*[NSEW]\b))"
+    r"(?![\w]|[.,]\d)(?!\s*(?:%|(?:\u00b0[CF]|[kM]?(?:V|A|W|Wh|Ah|Hz|Pa)|hPa|m|ft|km|nm|kn|kts?|mph|rpm|h|s|L|l|gal|psi|bar)\b)"
+    r"(?<![NSEW]))(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"
+)
+_PARTNER_FILL = r"""(?:[ \t,;/|&"':={}\[\]]|\b(?:and|then|lat(?:itude)?|lon(?:g(?:itude)?)?|lng|[NSEW])\b)*"""
+_PARTNER_GAP = _PARTNER_FILL + r"(?:\r?\n" + _PARTNER_FILL + r"){0,2}"  # across at most two line breaks
+_PARTNER_AFTER_RE = re.compile(r"(?i)(\[location withheld\]" + _PARTNER_GAP + ")(" + _PARTNER_VALUE + ")")
+_PARTNER_BEFORE_RE = re.compile(r"(?i)(" + _PARTNER_VALUE + ")(" + _PARTNER_GAP + r"\[location withheld\])")
+# A latitude just before or after makes "122,345 W" a longitude, not power.
+_LATITUDE_BEFORE_RE = re.compile(
+    r"(?:\d\s*[\u00b0\u00ba\u02da]?[\s,]*[NS]\b|\b[NS]\s*\d{1,3}[.,]\d+|\b[Ll]at(?:itude)?[\s:=]+[-+]?\d+[.,]\d+|\[location withheld\])"
+    r"(?:[\s,;/|]|and\b)*\Z")
+_LATITUDE_AFTER_RE = re.compile(r"(?:[\s,;/|]|and\b)*(?:\d{1,3}[.,]\d+\s*[\u00b0\u00ba\u02da]?\s*[NS]\b|[NS]\s*\d{1,3}[.,]\d+)")
 _DEGREES = r"[-+]?\d{1,3}"
 _MINUTES = r"\d{1,2}(?:[.,]\d+)?"
-_DEGREE_MARK = r"(?:°|deg(?:rees?)?\.?)"
+_DEGREE_MARK = r"(?:[°º˚]|deg(?:rees?)?\.?)"
 _MINUTE_MARK = r"(?:['′]|min(?:utes?)?\.?)"
 _SECOND_MARK = r'(?:["″]|sec(?:onds?)?\.?)'
 _PRECISE = rf"{_DEGREES}[.,]\d{{3,}}"
 _MARKED = rf"{_DEGREES}(?:[.,]\d+)?\s*{_DEGREE_MARK}"
-_DM = (rf"(?:{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}\s*{_MINUTE_MARK}?|"
+# "(?:\s*mark)?" and not "\s*mark?": two runs of spaces in a row take quadratic time on a padded line.
+_DM = (rf"(?:{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}(?:\s*{_MINUTE_MARK})?|"
        rf"{_DEGREES}\s+{_MINUTES}\s*{_MINUTE_MARK}|{_DEGREES}\s+\d{{1,2}}[.,]\d{{3,}})")
 _DIRECTED = rf"(?:{_DM}(?:\s*{_MINUTES}\s*{_SECOND_MARK})?|{_MARKED}|{_PRECISE})"
 COORD_DIRECTION_RE = re.compile(
@@ -284,8 +343,14 @@ COORD_DIRECTION_RE = re.compile(
 )
 # Paired axes and marked pairs are explicit, even at low precision.
 _AXIS = rf"(?:{_MARKED}|{_DEGREES}[.,]\d+)\s*"
+# With a comma between or the hemisphere first: capitals only, as "12.5 s" is a time.
+_DIRECTED_EITHER_ORDER = "|".join(
+    form for one, other in (("(?-i:[NS])", "(?-i:[EW])"), ("(?-i:[EW])", "(?-i:[NS])")) for form in (
+        rf"{_AXIS}{one}{_BETWEEN}{_AXIS}{other}(?![A-Za-z])",
+        rf"{one}\s{{0,3}}{_AXIS}{_BETWEEN}{other}\s{{0,3}}{_AXIS}(?!\w)"))
 COORD_DIRECTED_PAIR_RE = re.compile(
-    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w))", re.I)
+    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w)|" + _DIRECTED_EITHER_ORDER + "|"
+    rf"{_PRECISE}\s*[°º˚]\s*[,;/]\s*{_PRECISE}\s*[°º˚])", re.I)
 COORD_PAIR_RE = re.compile(
     r"(?<![\w.])(?<!\d,)([-+]?\d{1,3}(?:[.,]\d+)?)(\s*[,;/]\s*|\s+)"
     r"([-+]?\d{1,3}(?:[.,]\d+)?)(?!\w|[.]\d)"
@@ -342,15 +407,349 @@ def position_row(row: dict[str, Any]) -> bool:
 
 # Degrees and decimal minutes with no degree mark: "12 20.7 N 45 40.7 W".
 COORD_DEGREE_MINUTE_RE = re.compile(
-    r"(?i)(?<![\w.])(?:\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[NS][\s,;/]*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[EW]|"
-    r"[NS]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?)(?!\w|\.\d)")
+    r"(?i)(?<![\w.])(?:\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?\s*[NS][\s,;/]*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?\s*[EW]|"
+    r"[NS]\s*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:\s+\d{1,2})?(?:[.,]\d+)?)(?!\w|\.\d)")
+
+
+# One hosted-text filter, in two steps.  Step 1 matches the whole text as it stands and replaces what it
+# finds.  Step 2 runs only for text that holds written-out escapes or characters that do not show: step 1 is
+# run again with those removed and with them as spaces, and if it finds anything the whole string is
+# withheld.  Reaching the decoding limit withholds too.
+_HIDDEN_ESCAPE_RE = re.compile(  # (?<!\\) keeps a long run of backslashes from being read at every position
+    r"(?<!\\)\\+u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})|(?<!\\)\\+u([0-9a-fA-F]{4})"
+    r"|(?<!\\)\\+([nrtbf\"'/])|((?:(?<!\\)\\+x[0-9a-fA-F]{2})+|(?:%[0-9a-fA-F]{2})+)"
+    r"|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});")
+_HIDDEN_FILLERS = "\u115f\u1160\u3164\uffa0"  # letters that show as nothing
+_HIDDEN_UNIT_RE = re.compile(r"[%\u00b0]|(?:[kmM]?(?:W|Wh|V|A|Ah|Hz|Pa|m|L|g)|kn|kts?|nm|NM|mph|rpm|RPM|h|s|l|ft|mi|gal|psi|bar)(?!\w)")
+_HIDDEN_SUSPECT_RE = re.compile(r"[\\%&\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # ASCII text without these hides nothing
+_HIDDEN_PASSES = 8  # escapes inside escapes; more than this is not read, and is withheld
+_HIDDEN_GLUED_RE = re.compile(r"withheld\][.,]?\d\d|\d\d[.,]?\[(?:(?:location|address) )?withheld\]")  # half a value was left
+_LOOKAROUND_RE = r"\(\?<?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"  # "(?<!...)" and "(?!...)"
+# Emoji presentation selectors and joiners, which hide nothing when they follow a symbol.
+_EMOJI_JOINERS = "\ufe0e\ufe0f\u200d"
+_EMOJI_JOINER_RE = re.compile("[\ufe0e\ufe0f\u200d]+")
+# What a selector or joiner may follow in an emoji: the pictures, which start at the arrows, skin tones and the
+# few listed here.  Not every symbol: the degree sign is one, and a selector after it has to count as hidden.
+_EMOJI_BASES = "\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194\u2195\u2196\u2197\u2198\u2199\u21a9\u21aa\u2934\u2935\u3030\u303d"
+_EMOJI_KEYCAP_RE = re.compile("(?<=[0-9#*])\ufe0f\u20e3")
+# Set while the copy without hidden characters is read: the places where one was taken out, which may have
+# glued a value to the word before or after it.
+_SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
+# Set while any copy of step 2 is read: no exemption (power, version number, short list) applies to a copy.
+_COPY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_copy_match", default=False)
+_NO_POWER: contextvars.ContextVar[bool] = contextvars.ContextVar("no_power", default=False)
+# Set while the spelt-out copy is read: only names are looked for there.
+_NAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_names_only", default=False)
+# One real line break or tab inside a value.
+_BREAK = r"(?:\r\n|[\t\r\n])"
+# A number with one real line break or tab in it; looked for at every place one could start.
+_SPLIT_NUMBER_RE = re.compile(r"(?<![\w.,])(?=([-+]?\d[\d.,]*" + _BREAK + r"[\d.,]*\d))")
+
+
+def _view_unseen(char: str, before: str = "", after: str = "") -> bool:
+    """A character that does not show, or an accent that joins no letter.
+
+    A no-break or thin space between a number and its unit is ordinary spacing.
+    """
+    if " " <= char < "\x7f" or char in "\t\n\r":
+        return False
+    if char in "\u00a0\u202f\u2009" and before.isdigit() and _HIDDEN_UNIT_RE.match(after):
+        return False
+    category = unicodedata.category(char)
+    return category in ("Cc", "Cf", "Cs", "Cn", "Zl", "Zp", "Zs") or category[0] == "M" or char in _HIDDEN_FILLERS
+
+
+def _view_unescape(match: re.Match[str]) -> str:
+    """One written-out escape as its character.  A break, or nothing at all, becomes a hidden character."""
+    high, low, code, letter, encoded = match.groups()
+    if high:
+        return chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + int(low, 16) - 0xDC00)
+    if code:
+        char = chr(int(code, 16))
+    elif letter:
+        char = "\x00" if letter in "nrtbf" else letter
+    elif encoded:
+        data = bytes.fromhex("".join(re.findall(r"(?:x|%)([0-9a-fA-F]{2})", encoded)))
+        try:
+            char = data.decode("utf-8")
+        except UnicodeDecodeError:
+            char = data.decode("latin-1")
+    else:
+        char = html.unescape(match[0])
+    return char.translate({9: 0, 10: 0, 13: 0}) or "\x00"
+
+
+@functools.lru_cache(maxsize=4096)
+def _view_fold(char: str) -> str:
+    """One character with its accents off and ligatures and sharp s spelt out."""
+    if char.isascii():
+        return char
+    if char in "\u2018\u2019":
+        return "'"
+    category = unicodedata.category(char)
+    if category[0] == "M":
+        return ""
+    if char in "\u00df\u1e9e":
+        return "ss" if char == "\u00df" else "SS"
+    decomposed = unicodedata.normalize("NFKD", char)
+    if category[0] == "L" or category == "Nd":
+        return "".join(part for part in decomposed if unicodedata.category(part)[0] != "M") or char
+    return decomposed[0] if decomposed[0].isascii() else char
+
+
+def _view_emoji(text: str) -> set[int]:
+    """Where the selectors, joiners and keycap marks of emoji are."""
+    gone = {index for match in _EMOJI_KEYCAP_RE.finditer(text) for index in range(*match.span())}
+    if any(char in text for char in _EMOJI_JOINERS):
+        for match in _EMOJI_JOINER_RE.finditer(text):
+            before = text[match.start() - 1:match.start()]
+            if before and (before in _EMOJI_BASES or "\U0001f3fb" <= before <= "\U0001f3ff"
+                           or before >= "\u2190" and unicodedata.category(before) == "So"):
+                gone.update(range(*match.span()))
+    return gone
+
+
+def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None, bool, bool]] | None:
+    """(copy of the text, seams, strict, names only) for step 2; none for ordinary text, None when decoding does not settle.
+
+    Seams are where characters were taken out of the first copy, and None for the other copies.  Strict
+    copies take no exemption; the copy of text whose only removals are parts of emoji is not strict.
+    """
+    if text.isascii() and not _HIDDEN_SUSPECT_RE.search(text):
+        return []
+    decoded = text
+    for _ in range(_HIDDEN_PASSES):
+        new = _HIDDEN_ESCAPE_RE.sub(_view_unescape, decoded)
+        if new == decoded:
+            break
+        decoded = new
+    else:
+        return None
+    escaped = decoded != text
+    decoded = unicodedata.normalize("NFC", decoded)
+    emoji = _view_emoji(decoded)
+    if emoji:
+        decoded = "".join(char for index, char in enumerate(decoded) if index not in emoji)
+    unseen = [_view_unseen(char, decoded[index - 1:index], decoded[index + 1:index + 5])
+              for index, char in enumerate(decoded)]
+    changed = escaped and decoded != unicodedata.normalize("NFC", text)
+    hidden = any(unseen) or changed
+    # No-break and thin spaces are ordinary typography: their copies are read, but keep the exemptions.
+    strict = changed or any(gone and char not in "\u00a0\u202f\u2009" for char, gone in zip(decoded, unseen))
+    forms: list[tuple[str, frozenset[int] | None, bool, bool]] = []
+    if hidden or emoji:
+        kept: list[str] = []
+        # Where an emoji part was, counted in the text without it, then where anything else was taken out.
+        marks = {index - count for count, index in enumerate(sorted(emoji))}
+        seams = set()
+        for index, (char, gone) in enumerate(zip(decoded, unseen)):
+            if gone or index in marks:
+                seams.add(len(kept))
+            if not gone:
+                kept.append(char)
+        if len(decoded) in marks:
+            seams.add(len(kept))
+        removed = "".join(kept)
+        if unicodedata.normalize("NFC", removed) != removed:  # positions would move: treat every one as a seam
+            removed = unicodedata.normalize("NFC", removed)
+            seams = set(range(len(removed) + 1))
+        forms = [(removed, frozenset(seams), strict, False)]
+        if hidden:
+            decoded = "".join(" " if gone else char for char, gone in zip(decoded, unseen))
+            forms.append((decoded, None, strict, False))
+    spelt = "".join(map(_view_fold, decoded))
+    if len(spelt) != len(decoded):  # "STRASSE" for a name with a sharp s, or a ligature
+        forms.append((spelt, None, True, True))
+    return forms
+
+
+def _hidden_marks(text: str) -> list[str]:
+    """Every written-out escape and unseen character, as written."""
+    text = unicodedata.normalize("NFC", text)
+    return _HIDDEN_ESCAPE_RE.findall(text) + [char for char in text if _view_unseen(char) and char not in "\u00a0\u202f\u2009"]
+
+
+def _agent_guard(plain: Callable[[str], str], text: str) -> str:
+    """Step 1 on the text, then step 2: "plain" must find nothing in the copies of what step 1 left.
+
+    A step 1 replacement that ate an escape or an unseen character cut through something hidden.
+    """
+    out = plain(text)
+    if (out == text or _hidden_marks(out) == _hidden_marks(text)) and not _agent_hides(plain, out):
+        return out
+    if _NO_POWER.get() or not _WATTS_RE.search(text):
+        return "[withheld]"
+    token = _NO_POWER.set(True)  # once more with "1,200 W" read as a position: only the reading may have to go
+    try:
+        return _agent_guard(plain, text)
+    finally:
+        _NO_POWER.reset(token)
+
+
+def _agent_hides(plain: Callable[[str], str], text: str) -> bool:
+    """Step 2: True when "plain" finds something in a copy of the text."""
+    forms = _agent_forms(text)
+    if forms is None:
+        return True
+    for form, seams, strict, names in forms:
+        token, copy, only = _SEAMS.set(seams), _COPY.set(strict), _NAMES_ONLY.set(names)
+        try:
+            if plain(form) != form or strict and seams is not None and not names and _HIDDEN_GLUED_RE.search(form):
+                return True
+        finally:
+            _SEAMS.reset(token)
+            _COPY.reset(copy)
+            _NAMES_ONLY.reset(only)
+    return False
+
+
+def _agent_crosses(plain: Callable[[str], str], text: str) -> bool:
+    """True when "plain" finds something in lines read together that it does not find in them one by one."""
+    for form, _seams, _strict, names in _agent_forms(text) or ():
+        copy, only = _COPY.set(True), _NAMES_ONLY.set(names)
+        try:
+            if plain(form) != "\n".join(map(plain, form.split("\n"))):
+                return True
+        finally:
+            _COPY.reset(copy)
+            _NAMES_ONLY.reset(only)
+    return False
+
+
+def _agent_guard_lines(plain: Callable[[str], str], text: str) -> str:
+    """_agent_guard for instructions, where one line must not blank the rest.
+
+    Step 1 reads the whole text.  Step 2 reads each line, and each two and three lines together, as a
+    value can be wrapped.  Everything is read before any line is blanked, so that a line withheld for its
+    own sake does not leave the other half of a wrapped value on the line beside it.
+    """
+    out = plain(text)
+    lines = out.split("\n")
+    before = text.split("\n")
+    read, shown, joined = lines, list(lines), False
+    withheld: set[int] = set()
+    if out != text and _hidden_marks(out) != _hidden_marks(text):  # step 1 cut through something hidden
+        if len(before) == len(lines):  # keep what step 1 found, and guard only the lines it cut through
+            read = list(lines)
+            for at, (old, new) in enumerate(zip(before, lines)):
+                if _hidden_marks(new) != _hidden_marks(old):
+                    read[at], shown[at] = old, _agent_guard(plain, old)
+        else:  # lines were joined: guard each by itself, then find again what is wrapped
+            read, shown, joined = before, [_agent_guard(plain, line) for line in before], True
+    alone = {at for at, line in enumerate(read) if shown[at] == "[withheld]" or _agent_hides(plain, line)}
+    withheld |= alone
+    pairs: set[int] = set()  # the first line of each two found together; three around one would add a neighbour
+    for size in (2, 3):
+        for at in range(len(read) - size + 1):
+            span = range(at, at + size)
+            if size == 3 and pairs.intersection((at, at + 1)):
+                continue
+            together = "\n".join(read[at:at + size])
+            if (_agent_crosses if alone.intersection(span) else _agent_hides)(plain, together):
+                withheld.update(span)
+                if size == 2:
+                    pairs.add(at)
+    for at in withheld:
+        shown[at] = "[withheld]"
+    result = "\n".join(shown)
+    return plain(result) if joined else result
+
+
+def _agent_pattern(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """What looks for candidates: in the copy with seams, the pattern without its lookarounds."""
+    if pattern is _AGENT_TAILNET_RE and _COPY.get():
+        return _AGENT_TAILNET_COPY_RE  # a removed character may have glued a word to the end of the name
+    # These stay strict: they find their value wherever it starts anyway, or would read "hours 812.4" as south.
+    if _SEAMS.get() is None or pattern in (COORD_DIRECTION_RE, _AGENT_TAILNET_RE, _AGENT_DISTANCE_RE):
+        return pattern
+    return _agent_loosened(pattern)
+
+
+@functools.lru_cache(maxsize=4096)  # one per pattern; a busy harbour has more than re's own cache holds
+def _agent_loosened(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    return re.compile(re.sub(_LOOKAROUND_RE, "", pattern.pattern), pattern.flags)
+
+
+def _agent_counts(pattern: re.Pattern[str], match: re.Match[str]) -> bool:
+    """Whether a candidate is a match: each end has its ordinary boundary, or a character was removed there."""
+    seams = _SEAMS.get()
+    if seams is None:
+        return True
+    start, end = match.span()
+    around = max(0, start - 64)  # longer than any lookbehind here
+    low = start if start in seams else around
+    high = end if end in seams else end + 64
+    # The second look keeps what a pattern asks for before a seam, as in "cp=" and then a removed character.
+    return (pattern.match(match.string[low:high], start - low) is not None
+            or pattern.match(match.string[around:end + 64], start - around) is not None)
+
+
+def _agent_sub(pattern: re.Pattern[str], repl: Any, text: str) -> str:
+    """pattern.sub on the composed text; text with no change keeps its bytes.
+
+    In the copy with seams nothing is replaced: the first match that counts withholds it all.
+    """
+    composed = unicodedata.normalize("NFC", text)
+    chosen = _agent_pattern(pattern)
+    if _SEAMS.get() is not None and chosen is not pattern and pattern is not _AGENT_TAILNET_RE:
+        match = chosen.search(composed)
+        while match:
+            if _agent_counts(pattern, match) and (repl(match) if callable(repl) else match.expand(repl)) != match[0]:
+                return "[withheld]"
+            match = chosen.search(composed, match.start() + 1)
+        return text
+    out = chosen.sub(repl, composed)
+    return text if out == composed else out
+
+
+def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
+    return _agent_sub(pattern, "[withheld]", text) != text
+
+
+# "1,250 W" is power, though it also reads as a westward longitude.  From 10,000 up it is read as a longitude,
+# as 0.22.0 read "37,123 W" in free text.  Set aside only where 0.22.0 did, and with an ordinary space only.
+_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3}) ?W")
+
+
+def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
+    """Power readings set aside, so that no coordinate pattern sees them."""
+    held: list[str] = []
+    if _COPY.get() or _NO_POWER.get():
+        return text, held
+
+    def alone(index: int) -> bool:  # nothing there that would make it part of a longer word or number
+        return (not 0 <= index < len(text) or not (text[index].isalnum() or text[index] == "_")
+                or text[index] in "nrtbf" and text[max(0, index - 1):index] == "\\")  # a written-out break
+
+    def keep(match: re.Match[str]) -> str:
+        start, end = match.span()
+        if not (alone(start - 1) and text[max(0, start - 1):start] not in (".", ",") and alone(end)) \
+                or matches_known_coordinate(match[1], known_values) \
+                or _LATITUDE_BEFORE_RE.search(text, max(0, start - 40), start) or _LATITUDE_AFTER_RE.match(text, end):
+            return match[0]
+        held.append(match[0])
+        return f"\U000f0000{len(held) - 1}\U000f0001"
+
+    return _WATTS_RE.sub(keep, text), held
 
 
 def redact_coordinates(text: str, known_values: set[str] | None = None, lone_decimals: int = 1) -> str:
     """lone_decimals: fewest decimals a single number needs to match a known coordinate; 0 leaves single numbers."""
+    return _agent_guard(lambda part: _agent_coordinates(part, known_values, lone_decimals), text)
+
+
+def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: int, power: bool = False) -> str:
+    """Step 1 of redact_coordinates.  "power" sets "1,250 W" aside, for what 0.22.0 did that for."""
+    if _NAMES_ONLY.get():
+        return text
+    # The pair without "not after a digit and a comma", for a match that starts at a pair's second number.
+    one = re.compile(COORD_PAIR_RE.pattern.replace(r"(?<!\d,)", ""), COORD_PAIR_RE.flags)
+
     def redact_pair(match: re.Match[str]) -> str:
         latitude, separator, longitude = match.groups()
         first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
+        if not _agent_counts(one, match):
+            return match[0]
         if separator.isspace():
             precise = all(re.fullmatch(_PRECISE, value) for value in (latitude, longitude))
             known_pair = (longitude.startswith(("+", "-")) and
@@ -361,24 +760,88 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
         plausible = min(abs(first), abs(second)) <= 90 and max(abs(first), abs(second)) <= 180
         return "[location withheld]" if plausible and (precise or known_pair) else match[0]
 
+    def redact_pairs(part: str) -> str:
+        # A rejected pair gives up only its first number: the second may start the real pair.
+        pattern, out, done, at = _agent_pattern(COORD_PAIR_RE), [], 0, 0
+        again = re.compile(pattern.pattern.replace(r"(?<!\d,)", ""), pattern.flags)  # "one", or loosened
+        match = pattern.search(part)
+        while match:
+            new = redact_pair(match)
+            # In "3,14,48.12345,-123.45678" the position is the precise pair that starts at the second number.
+            better = None if re.fullmatch(_PRECISE, match[1]) else again.match(part, match.start(3))
+            if new != match[0] and better and all(re.fullmatch(_PRECISE, better[i]) for i in (1, 3)) \
+                    and redact_pair(better) != better[0]:
+                match = better
+                continue
+            if new == match[0]:
+                at = match.start(3)
+                match = again.match(part, at) or pattern.search(part, at)
+                continue
+            out += [part[done:match.start()], new]
+            done = match.end()
+            match = pattern.search(part, done)
+        return "".join(out) + part[done:]
+
     def redact_known(match: re.Match[str]) -> str:
         if len(re.split(r"[.,]", match[0])[-1]) < lone_decimals:
             return match[0]
         return "[location withheld]" if matches_known_coordinate(match[0], known_values or set()) else match[0]
 
-    text = PLUS_CODE_RE.sub("[location withheld]", text)
-    text = COORD_DEGREE_MINUTE_RE.sub("[location withheld]", text)  # before the patterns that would take only half
-    text = COORD_DIRECTED_PAIR_RE.sub("[location withheld]", text)
-    text = COORD_DIRECTION_RE.sub("[location withheld]", text)
-    text = COORD_PAIR_RE.sub(redact_pair, text)
-    text = COORD_LABEL_RE.sub("[location withheld]", text)
+    composed = unicodedata.normalize("NFC", text)
+    out = _agent_sub(PLUS_CODE_RE, "[location withheld]", composed)
+    out = _agent_sub(COORD_SOURCE_RE, "[location withheld]", out)
+    if known_values and lone_decimals:  # first, so that no pattern takes one part and leaves the other
+        out = _redact_split_known(out, known_values, max(lone_decimals, 2))
+    out, held = _mask_watts(out, known_values) if power else (out, [])
+    out = _agent_sub(COORD_DEGREE_MINUTE_RE, "[location withheld]", out)  # before the patterns that would take only half
+    out = _agent_sub(COORD_DIRECTED_PAIR_RE, "[location withheld]", out)
+    out = _agent_sub(COORD_DIRECTION_RE, "[location withheld]", out)
+    out = redact_pairs(out)
+    out = _agent_sub(COORD_LABEL_RE, "[location withheld]", out)
     if known_values and lone_decimals:
-        text = COORD_NUMBER_RE.sub(redact_known, text)
+        out = _agent_sub(COORD_NUMBER_RE, redact_known, out)
+    if held:
+        out = re.sub("\U000f0000(\\d+)\U000f0001", lambda m: held[int(m[1])] if int(m[1]) < len(held) else m[0], out)
+    out = _redact_partners(out)
+    return text if out == composed else out
+
+
+def _redact_split_known(text: str, known_values: set[str], decimals: int) -> str:
+    """A known coordinate with one real line break or tab in it.
+
+    The joined number must be the known one at all the decimals written, not only at two, so that two rows
+    of a column that merely start like it stay.
+    """
+    out, done = [], 0
+    for match in _SPLIT_NUMBER_RE.finditer(text):
+        number = re.sub(r"[\t\r\n]", "", match[1])
+        parts = re.fullmatch(r"[-+]?\d{1,3}[.,](\d+)", number)
+        if match.start() < done or not parts or len(parts[1]) < decimals \
+                or not matches_known_coordinate(number, known_values, exact=True):
+            continue
+        out += [text[done:match.start()], "[location withheld]"]
+        done = match.start() + len(match[1])
+    return "".join(out) + text[done:] if out else text
+
+
+def _redact_partners(text: str) -> str:
+    def partner(match: re.Match[str]) -> str:
+        group = 2 if match.re is _PARTNER_AFTER_RE else 1
+        number = re.search(r"\d+(?:[.,]\d+)?", match[group])[0]
+        if float(number.replace(",", ".")) > 180:
+            return match[0]
+        return "".join("[location withheld]" if index == group else match[index] for index in (1, 2))
+
+    if "[location withheld]" in text:
+        text = _PARTNER_BEFORE_RE.sub(partner, _PARTNER_AFTER_RE.sub(partner, text))
     return text
 
 
-def matches_known_coordinate(value: Any, known_values: set[str] | None) -> bool:
-    """Match signed or unsigned coordinates rounded or truncated at display precision."""
+def matches_known_coordinate(value: Any, known_values: set[str] | None, *, exact: bool = False) -> bool:
+    """Match signed or unsigned coordinates rounded or truncated at display precision.
+
+    "exact" leaves out the match on the first two decimals alone.
+    """
     if not known_values or value is None:
         return False
     text = str(value).strip().replace(",", ".")
@@ -392,7 +855,7 @@ def matches_known_coordinate(value: Any, known_values: set[str] | None) -> bool:
     scale = 10 ** precision
     for known in known_values:
         coordinate = abs(float(known))
-        if (round(coordinate, 2) == round(candidate, 2)
+        if (not exact and round(coordinate, 2) == round(candidate, 2)
                 or round(coordinate, precision) == candidate
                 or math.trunc(coordinate * scale) / scale == candidate):
             return True
@@ -423,7 +886,7 @@ def position_values(context: dict[str, Any]) -> set[str]:
 
 
 def minimized_context(
-    message: str, context: dict[str, Any], *, share_identity: bool = False
+    message: str, context: dict[str, Any], *, share_identity: bool = False, power: bool = False
 ) -> dict[str, Any]:
     """Build a separate hosted context without boat position fields or readings."""
     identity_values = _own_identity_values(context)
@@ -438,12 +901,16 @@ def minimized_context(
         if isinstance(node, list):
             return [walk(item) for item in node if not (isinstance(item, dict) and position_row(item))]
         if isinstance(node, str):
-            if not share_identity:
-                node = MMSI_TEXT_RE.sub(r"\1[withheld]", node)
-                for value in identity_values:
-                    node = re.sub(re.escape(value), "[withheld]", node, flags=re.IGNORECASE)
-            return redact_coordinates(node, coordinates)
+            return _agent_guard(plain, node)
         return node
+
+    def plain(text: str) -> str:
+        if not share_identity:
+            text = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", text)
+            for value in identity_values:
+                text = _agent_sub(re.compile(re.escape(value), re.IGNORECASE), "[withheld]", text)
+                text = _agent_sub(_agent_digits_pattern(value), "[withheld]", text)
+        return _agent_coordinates(text, coordinates, 1, power)
 
     result = walk(context)
     if question_needs_position(message, context):
@@ -534,7 +1001,7 @@ def system_prompt(context: dict[str, Any] | None = None) -> str:
     # custom base without it. The whole rule is compared with whitespace collapsed, so the
     # markdown file's line wrapping does not matter.
     rule = "" if " ".join(DATA_AGE_RULE.split()) in " ".join(base.split()) else DATA_AGE_RULE
-    text = base + (
+    extra = (
         f"\n\nPresentation defaults: use the effective timezone {timezone_name} and {pref} units. "
         "Application-supplied display values and their unit labels are authoritative, even when they differ from the default preference. "
         "Keep knots and nautical miles. If the user explicitly requests another display timezone or unit, convert only when the source timezone or unit is known, "
@@ -544,8 +1011,10 @@ def system_prompt(context: dict[str, Any] | None = None) -> str:
         + rule
     )
     if context and context.get("_strict_system"):  # the installer writes the boat's name into the instructions
-        return _agent_scrub_text(text, _agent_seed(), context.get("_share_identity", False))
-    return text
+        # Apart, so that a hidden value in the owner's instructions cannot take the fixed rules with it.
+        return "".join(_agent_scrub_text(part, _agent_seed(), context.get("_share_identity", False),
+                                         guard=_agent_guard_lines) for part in (base, extra))
+    return base + extra
 
 
 DOC_PATHS = [
@@ -4687,6 +5156,82 @@ def search_local_docs(query: str, limit: int = 8) -> list[dict[str, str]]:
     return results[:limit]
 
 
+_DOC_PLACEHOLDER_RE = re.compile(r"\[(?:(?:location|address) )?withheld\]")
+
+
+def _boat_facts_document(path: Any) -> bool:
+    name = Path(str(path)).name
+    return name.lower().endswith(".json") or name == BOAT_FACTS.name
+
+
+def _hosted_doc_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
+    """Document text as a hosted model may read it."""
+    return _agent_strict_text(_agent_scrub_text(text, seed, share_identity))
+
+
+def _hosted_match_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
+    return _DOC_PLACEHOLDER_RE.sub(" ", _hosted_doc_text(text, seed, share_identity))
+
+
+def _hosted_doc_rows(seed: dict[str, Any], share_identity: bool) -> list[tuple[dict, dict]]:
+    """Each indexed passage with the redacted copy it is matched on, without the boat facts."""
+    cache = seed.setdefault("_hosted_docs", {})
+    if share_identity not in cache:
+        try:
+            chunks = memory_index.all_chunks()
+        except sqlite3.Error:
+            chunks = []
+        if not chunks:
+            chunks = [chunk for path in DOC_PATHS if not _boat_facts_document(path) and path.exists()
+                      for chunk in memory_index.chunk_file(path)]
+        cache[share_identity] = [
+            (chunk, {"path": Path(str(chunk["path"])).name,
+                     "title": _hosted_match_text(str(chunk["title"]), seed, share_identity),
+                     "text": _hosted_match_text(str(chunk["text"]), seed, share_identity)})
+            for chunk in chunks if not _boat_facts_document(chunk["path"])]
+    return cache[share_identity]
+
+
+def search_hosted_docs(query: str, limit: int, seed: dict[str, Any], share_identity: bool) -> list[dict[str, str]]:
+    """Document search for a hosted model.  The excerpts still pass the cloud filter on the way out.
+
+    Passages are matched, ranked, limited and counted on redacted copies only: matching the stored
+    text would let the presence or order of a result confirm a guess at a hidden value.  For the same
+    reason the boat facts are left out (boat_overview serves them, filtered) and stored vectors,
+    which were made from the unredacted text, are not used.
+    """
+    try:
+        rows = _hosted_doc_rows(seed, share_identity)
+        ranked = memory_index.rank_chunks(query, [copy for _, copy in rows], limit)
+    except Exception:  # an answer without documents rather than no answer
+        return []
+    if ranked:
+        return [{"path": str(chunk["path"]), "line": str(chunk["line"]), "title": str(chunk["title"]),
+                 "excerpt": str(chunk["text"]), "score": str(round(1.0 / (rank + 1), 4)), "retrieval": "fts"}
+                for rank, chunk in enumerate(rows[i][0] for i in ranked)]
+    terms = [t.lower() for t in re.findall(r"[a-zA-Z0-9_./:-]{3,}", query)]
+    results: list[dict[str, str]] = []
+    for path in DOC_PATHS:
+        if _boat_facts_document(path) or not path.exists():
+            continue
+        try:
+            lines = path.read_text(errors="ignore").splitlines()
+        except OSError:
+            continue
+        for idx, line in enumerate(lines, start=1):
+            if not any(term in line.lower() for term in terms):
+                continue
+            excerpt = "\n".join(lines[max(0, idx - 3):idx + 2])
+            # On the line, and still there once the whole excerpt is redacted (a name can span two lines).
+            matched, around = (_hosted_match_text(part, seed, share_identity).lower() for part in (line, excerpt))
+            score = sum(1 for term in terms if term in matched and term in around)
+            if score > 0:
+                results.append({"path": str(path), "line": str(idx), "excerpt": excerpt, "score": str(score),
+                                "retrieval": "scan"})
+    results.sort(key=lambda r: int(r["score"]), reverse=True)
+    return results[:limit]
+
+
 MAINTENANCE_QUESTION_RE = re.compile(
     r"\b(?:maintenance|oil change|service interval|next service|service due|due for (?:a )?service|hours until service|impeller)\b"
 )
@@ -7212,11 +7757,16 @@ def bridge_experience(
             if value and value.upper() != "UNSET":
                 private_values.add(value)
 
-    def bridge_text(text: str) -> str:
-        text = redact_coordinates(text, coords).strip()
+    def bridge_plain(text: str) -> str:
+        text = _agent_coordinates(text, coords, 1)
         for value in sorted(private_values, key=len, reverse=True):
-            text = re.sub(re.escape(value), "[withheld]", text, flags=re.I)
+            text = _agent_sub(re.compile(re.escape(value), re.I), "[withheld]", text)
+        for value in sorted(_own_identity_values(context)):
+            text = _agent_sub(_agent_digits_pattern(value), "[withheld]", text)
         return text
+
+    def bridge_text(text: str) -> str:
+        return _agent_guard(bridge_plain, text).strip()
 
     plan = context.get("query_plan") or {}
     location_question = question_needs_position(message, context)
@@ -8285,7 +8835,7 @@ def call_provider(
                 web_search = provider == "openai" and setting_enabled("BOAT_CHAT_WEB_SEARCH", False)
                 seed = _agent_seed()
                 asked, seen = _hosted_answer_input(message, context, seed,
-                                                   not web_search and share_identity_enabled())
+                                                   not web_search and share_identity_enabled(), original)
             sent.append((asked, seen))
             answer = _call_provider_unmetered(provider, asked, seen, model=model, raise_on_error=raise_on_error, fallback=fallback, endpoint=endpoint)
             if seed is not None and not seen.get("_bridge") and not isinstance(answer, ModelUnavailable):
@@ -8538,7 +9088,7 @@ def _agent_budget_ok() -> bool:
         return True
 
 
-def agent_digest(message: str, context: dict[str, Any]) -> str:
+def agent_digest(message: str, context: dict[str, Any], clean: Callable[[Any], Any] | None = None) -> str:
     """What the model is told before it looks anything up.  At most 8,000 characters."""
     plan = context.get("query_plan") if isinstance(context.get("query_plan"), dict) else {}
     window = plan.get("window") if isinstance(plan.get("window"), dict) else {}
@@ -8555,6 +9105,8 @@ def agent_digest(message: str, context: dict[str, Any]) -> str:
         "conversation": list(context.get("conversation") or []),
     }
     digest = {key: value for key, value in digest.items() if value}
+    if clean:  # value by value: encoded, a line break is an escape and would take the whole digest with it
+        digest = clean(digest)
 
     def encoded() -> str:
         return json.dumps(digest, default=json_default, ensure_ascii=False, separators=(",", ":"))
@@ -8617,12 +9169,9 @@ def _answer_with_tools(
                     counts_sent = _agent_vessel_counts(seed["targets"])
                     sent_at = dt.datetime.now(LOCAL_TZ).strftime("%b %d %H:%M %Z")
                 local_rows = _agent_vessel_rows(seed["targets"])
-            # Scrub the values first: once JSON encoded, a newline reads as the letter n and hides a name.
-            for key in ("computed_answer", "conversation", "interpreted_question", "profile", "query_plan"):
-                if key in checked:
-                    checked[key] = _agent_scrub(checked[key], seed, caller.share_identity, [])
-            digest = _agent_scrub_text(agent_digest(question, checked), seed, caller.share_identity)
-            system = _agent_scrub_text(system, seed, caller.share_identity)
+            digest = agent_digest(question, checked,
+                                  lambda parts: _agent_scrub(parts, seed, caller.share_identity, []))
+            system = system_prompt({**context, "_strict_system": True, "_share_identity": caller.share_identity})
             message = _agent_scrub_text(message, seed, caller.share_identity)
         else:
             digest = agent_digest(question, context)
@@ -8805,7 +9354,8 @@ _AGENT_LOCATION_DOMAINS = {"device_tracker", "person", "zone", "sun", "weather"}
 _AGENT_PLACE_RE = re.compile(r"(?<![a-z])(?:sun|sunrise|sunset|sunlight|solar[ _.]?noon|dawn|dusk|moonrise|moonset|"
                              r"moon[ _.]?(?:times?|rise|set)|geocoded|address(?:es)?|nearest|time[ _.]?zone|tides?|destination|"
                              # Network names, access point addresses and public IPs place a boat too.
-                             r"ssid|bssid|(?:public|external|wan)[ _.]?ip(?:v[46])?|myip|access[ _.]?point|"
+                             r"[be]?ssid|hotspot(?![ _.]?temp)|(?:public|external|wan|local|private|lan|internal)[ _.]?ip(?:v[46])?|"
+                             r"ipv[46]|myip|access[ _.]?point|mac(?![ _.]?(?:mini|book|studio|pro|os)(?![a-z]))|"
                              r"wi[ _.\-]?fi[ _.]?(?:connection|network|name)|(?:network|connection)[ _.]?name)(?![a-z])")
 _AGENT_AIS_RE = re.compile(r"(?<![a-z])(?:ais|closest|nearby|mmsi|cpa)(?![a-z])")
 _AGENT_VESSEL_ROW_RE = re.compile(r"(?<![a-z])(?:nearby|vessels?|boats)(?![a-z])", re.IGNORECASE)
@@ -8832,7 +9382,6 @@ _AGENT_SUN_RE = re.compile(r"(?i)sunrise|sunset|sunlight|solar[ _.]?noon|moonris
 _AGENT_CLOCK_RE = re.compile(r"(?i)(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?")
 _AGENT_ZONE_TEXT_RE = re.compile(
     r"\b(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Z][\w+\-/]*")
-_AGENT_WATTS_RE = re.compile(r"(?<![\w.,])(\d{1,3},\d{3}(?:\.\d+)?)( ?W)(?!\w)")
 _AGENT_ANGLE_UNITS = ("", "deg", "degrees", "rad", "\u00b0")
 # Free text keys: a row's unit says nothing about the numbers in these.
 _AGENT_TEXT_KEYS = ("label", "summary", "friendly_name", "name", "title", "detail", "reason", "engine_label", "attributes")
@@ -9006,7 +9555,7 @@ def _build_agent_seed() -> dict[str, Any]:
         "ok": available,
         "targets": targets,
         "vessel_patterns": [_agent_name_pattern(name) for name in sorted(
-            {str(target.get("name") or "").strip() for target in targets}, key=len, reverse=True)
+            _agent_spellings(str(target.get("name") or "").strip() for target in targets), key=len, reverse=True)
             if _agent_usable_name(name)],
         "boat_facts": {"vessel": {key: vessel.get(key) for key in ("mmsi", "callsign", "call_sign")}},
         "profile": profile,
@@ -9019,7 +9568,7 @@ def _build_agent_seed() -> dict[str, Any]:
         # Never the boat's own: without it in the boat facts, AIS can report this boat as a target.
         "vessel_mmsis": {value for value in (str(target.get("mmsi") or "").strip() for target in targets)
                          if re.fullmatch(r"\d{9}", value) and value.strip("0")} - identities,
-        "place_patterns": [_agent_name_pattern(name) for name in sorted(places, key=len, reverse=True)
+        "place_patterns": [_agent_name_pattern(name) for name in sorted(_agent_spellings(places), key=len, reverse=True)
                            if _agent_usable_name(name) and name.upper() != "UNSET"],
     }
 
@@ -9086,10 +9635,16 @@ def _agent_usable_name(name: str) -> bool:
 _AGENT_NEEDLES: dict[str, str] = {}
 
 
+def _agent_spellings(names: Any) -> set[str]:
+    """Each name as seeded, and with accents off and ligatures and sharp s spelt out ("Strasse" too)."""
+    names = set(names)
+    return names | {"".join(map(_view_fold, unicodedata.normalize("NFC", name))) for name in names}
+
+
 def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
     # Matches "Example's Lantern" in Home Assistant's slug forms too: example_s_lantern, examples_lantern.
     parts = [word for word in re.split(r"[\s_.\-'/]+", _agent_fold(unicodedata.normalize("NFC", name))) if word]
-    words = [re.escape(word) for word in parts]
+    words = [(_BREAK + "?").join(map(re.escape, word)) for word in parts]
     # joined: a long name of several words is still recognised with a plural or a short suffix, as in "...5G".
     # Shorter and single-word names are not, because they turn up inside ordinary words.
     tail = r"s?(?:\d+[A-Za-z]{0,2})?" if joined and len(parts) > 1 and len("".join(parts)) >= 10 else ""
@@ -9101,94 +9656,100 @@ def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
     return pattern
 
 
+def _agent_digits_pattern(value: str) -> re.Pattern[str]:
+    characters = [re.escape(char) for char in value if char.isalnum()]
+    gap = r"[ ._\-]?" + _BREAK + "?"
+    return re.compile(r"(?<![A-Za-z0-9])" + gap.join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+
+
 def _agent_identity_patterns(seed: dict[str, Any]) -> list[re.Pattern[str]]:
     names = set(seed["names"]) | {_AGENT_NAME_PREFIX.sub("", name) for name in seed["names"]}
-    patterns = [_agent_name_pattern(name, joined=True) for name in sorted(names, key=len, reverse=True)
+    patterns = [_agent_name_pattern(name, joined=True) for name in sorted(_agent_spellings(names), key=len, reverse=True)
                 if _agent_usable_name(name)]
-    for value in sorted(seed["identities"], key=len, reverse=True):
-        characters = [re.escape(char) for char in value if char.isalnum()]
-        patterns.append(re.compile(r"(?<![A-Za-z0-9])" + r"[ ._\-]?".join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE))
+    patterns += [_agent_digits_pattern(value) for value in sorted(seed["identities"], key=len, reverse=True)]
     return patterns
 
 
+def _agent_needle_text(folded: str) -> str | None:
+    """What a name's first word is looked for in: breaks and tabs out, as the patterns allow them in a word."""
+    return folded.lower().translate({9: None, 10: None, 13: None}) if folded.isascii() else None
+
+
 def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
-    text = unicodedata.normalize("NFC", text)
-    folded = _agent_fold(text)
-    lowered = folded.lower() if folded.isascii() else None
+    if not patterns:
+        return text
+    composed = out = unicodedata.normalize("NFC", text)
+    folded = _agent_fold(out)
+    lowered = _agent_needle_text(folded)
     for pattern in patterns:
         if lowered is not None and _AGENT_NEEDLES.get(pattern.pattern, "") not in lowered:
             continue
+        if _SEAMS.get() is not None:
+            if _agent_sub(pattern, "[withheld]", folded) != folded:
+                return "[withheld]"
+            continue
         spans = [match.span() for match in pattern.finditer(folded)]
         for start, end in reversed(spans):
-            text = text[:start] + "[withheld]" + text[end:]
+            out = out[:start] + "[withheld]" + out[end:]
         if spans:
-            folded = _agent_fold(text)
-            lowered = folded.lower() if folded.isascii() else None
-    return text
+            folded = _agent_fold(out)
+            lowered = _agent_needle_text(folded)
+    return text if out == composed else out
 
 
 _AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
 
 
-def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
+def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "",
+                      guard: Callable[[Callable[[str], str], str], str] = _agent_guard) -> str:
     """Free text (a question, a digest, a result string) with seeded position and identity removed.
 
     A single number is only taken for a coordinate when it has two or more decimals and no unit
     other than an angle, so that "25.8" volts stays a voltage.  Pairs are matched as everywhere else.
+    Network addresses go first, before a name inside one is replaced and the rest no longer looks like one.
     """
-    text = _agent_replace(text, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
-    text = _agent_replace(text, seed.get("place_patterns") or [])
-    others = seed.get("vessel_mmsis")
-    if others:
-        text = _AGENT_MMSI_DIGITS_RE.sub(
-            lambda match: "[withheld]" if re.sub(r"\D", "", match[0]) in others else match[0], text)
-    if not share_identity:
-        patterns = seed.get("_identity_patterns")
-        if patterns is None:
-            patterns = seed["_identity_patterns"] = _agent_identity_patterns(seed)
-        text = _agent_replace(text, patterns)
-        text = MMSI_TEXT_RE.sub(r"\1[withheld]", text)
-    watts: list[str] = []
-    text = _agent_shield_watts(text, seed, watts)
-    text = redact_coordinates(text, seed["coordinates"],
-                              lone_decimals=2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0)
-    return _agent_unshield_watts(text, watts)
+    def plain(part: str) -> str:
+        part = _agent_addresses(part)
+        part = _agent_replace(part, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
+        part = _agent_replace(part, seed.get("place_patterns") or [])
+        # One pattern for each number, so that one found in passing does not hide another that overlaps it.
+        numbers = seed.get("_vessel_mmsi_patterns")
+        if numbers is None:  # once for the answer: a busy harbour has hundreds
+            numbers = seed["_vessel_mmsi_patterns"] = [_agent_digits_pattern(n) for n in seed.get("vessel_mmsis") or ()]
+        part = _agent_replace(part, numbers)
+        others = seed.get("vessel_mmsis")
+        if others:  # on the text as written too: folded, the sign in "nº998877665" is a letter
+            part = _agent_sub(_AGENT_MMSI_DIGITS_RE,
+                              lambda m: "[withheld]" if re.sub(r"\D", "", m[0]) in others else m[0], part)
+        if not share_identity:
+            patterns = seed.get("_identity_patterns")
+            if patterns is None:
+                patterns = seed["_identity_patterns"] = _agent_identity_patterns(seed)
+            part = _agent_replace(part, patterns)
+            part = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", part)
+        return _agent_coordinates(part, seed["coordinates"],
+                                  2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0, power=True)
+
+    return guard(plain, text)
 
 
-def _agent_shield_watts(node: Any, seed: dict[str, Any], held: list[str]) -> Any:
-    """Set "1,250 W" aside: it is power, but reads as a westward longitude to the pair patterns."""
-    if isinstance(node, dict):
-        return {key: _agent_shield_watts(value, seed, held) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_agent_shield_watts(value, seed, held) for value in node]
-    if not isinstance(node, str):
-        return node
-
-    def keep(match: re.Match[str]) -> str:
-        if matches_known_coordinate(match[1], seed["coordinates"]):
-            return match[0]
-        held.append(match[0])
-        return f"\x01{len(held) - 1}\x02"
-
-    return _AGENT_WATTS_RE.sub(keep, node)
-
-
-def _agent_unshield_watts(node: Any, held: list[str]) -> Any:
-    if isinstance(node, dict):
-        return {key: _agent_unshield_watts(value, held) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_agent_unshield_watts(value, held) for value in node]
-    if not held or not isinstance(node, str):
-        return node
-    return re.sub("\x01(\\d+)\x02", lambda match: held[int(match[1])] if int(match[1]) < len(held) else match[0], node)
+def _agent_new_key(key: str, taken: dict) -> str:
+    """Two ids that redact to the same text keep both their values."""
+    name, count = key, 1
+    while name in taken:
+        count += 1
+        name = f"{key} {count}"
+    return name
 
 
 def _agent_scrub(node: Any, seed: dict[str, Any], share_identity: bool, found: list[bool], unit: str = "") -> Any:
     if isinstance(node, dict):
         unit = str(node.get("unit") or unit)
-        return {_agent_scrub(str(key), seed, share_identity, found):
-                _agent_scrub(value, seed, share_identity, found, "" if key in _AGENT_TEXT_KEYS else unit)
-                for key, value in node.items()}
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            name = _agent_new_key(_agent_scrub(str(key), seed, share_identity, found), out)
+            out[name] = _agent_scrub(value, seed, share_identity, found, "" if key in _AGENT_TEXT_KEYS else unit)
+        return out
     if isinstance(node, list):
         return [_agent_scrub(value, seed, share_identity, found, unit) for value in node]
     if isinstance(node, str):
@@ -9213,12 +9774,10 @@ def _agent_cloud_filter(message: str, payload: dict, share_identity: bool) -> di
     """Make one tool result safe for a hosted model.  agent_tools calls this for every cloud caller."""
     seed = _agent_seed()
     # The seeded coordinates are applied by _agent_scrub, which knows each value's unit.
-    watts: list[str] = []
-    context = {"boat_facts": seed["boat_facts"], "profile": seed["profile"],
-               "payload": _agent_shield_watts(payload, seed, watts)}
-    minimized = minimized_context(message, context, share_identity=share_identity)
+    context = {"boat_facts": seed["boat_facts"], "profile": seed["profile"], "payload": payload}
+    minimized = minimized_context(message, context, share_identity=share_identity, power=True)
     found: list[bool] = []
-    clean = _agent_scrub(_agent_unshield_watts(minimized.get("payload") or {}, watts), seed, share_identity, found)
+    clean = _agent_scrub(minimized.get("payload") or {}, seed, share_identity, found)
     return {"summary": clean.get("summary", ""), "data": clean.get("data"), "readings": clean.get("readings") or [],
             "_location_withheld": bool(minimized.get("_location_withheld")) or bool(found)}
 
@@ -9229,10 +9788,35 @@ def _agent_place_label(text: Any) -> bool:
     return bool(position_label(text) or _AGENT_PLACE_RE.search(words) or _AGENT_AIS_RE.search(words))
 
 
+def _agent_needs_alias(entity_id: str, caller: agent_tools.Caller) -> bool:
+    """True when the final hosted filter would change this id, so the model was never given it."""
+    return _agent_scrub(entity_id, _agent_seed(), caller.share_identity, []) != entity_id
+
+
+def _agent_entity(requested: str, caller: agent_tools.Caller, states: list | None = None) -> str | None:
+    """The real id behind what a model asked for, or None when it may not use it.
+
+    Every tool that takes an entity id uses this.  For a hosted model, an id that does not exist, one that
+    holds place data and a real one that only its stand-in may name are all refused alike, so that asking
+    cannot show which ids exist.  An entity that is not listed now cannot be checked for place data.
+    """
+    aliases = _AGENT_ALIASES.get() or {}
+    entity_id = aliases.get(requested, requested)
+    if not caller.cloud:
+        return entity_id
+    if states is None:
+        states = _agent_source("Home Assistant", get_ha_all_states)
+    state = next((item for item in states if item.get("entity_id") == entity_id), None)
+    if state is None or (requested not in aliases and _agent_needs_alias(requested, caller)) \
+            or _agent_location_entity(state):
+        return None
+    return entity_id
+
+
 def _agent_alias(entity_id: str, caller: agent_tools.Caller) -> str:
     """A short id the model can ask about, for one that would be redacted."""
     aliases = _AGENT_ALIASES.get()
-    if aliases is None or not caller.cloud or _agent_scrub_text(entity_id, _agent_seed(), caller.share_identity) == entity_id:
+    if aliases is None or not caller.cloud or not _agent_needs_alias(entity_id, caller):
         return entity_id
     for alias, real in aliases.items():
         if real == entity_id:
@@ -9274,8 +9858,8 @@ def _agent_vessel_counts(targets: list[dict], count: int | None = None) -> dict[
 
 
 def _agent_talks_of_vessels(text: str, seed: dict[str, Any]) -> bool:
-    folded = _agent_fold(unicodedata.normalize("NFC", text))
-    return bool(_AGENT_VESSEL_TALK_RE.search(folded)) or any(p.search(folded) for p in seed["vessel_patterns"])
+    return _agent_guard(lambda part: _agent_replace(_agent_sub(_AGENT_VESSEL_TALK_RE, "[withheld]", part),
+                                                    seed["vessel_patterns"]), text) != text
 
 
 def _agent_hide_vessels(context: dict[str, Any], seed: dict[str, Any]) -> dict[str, Any]:
@@ -9313,22 +9897,25 @@ def _agent_hide_vessels(context: dict[str, Any], seed: dict[str, Any]) -> dict[s
 
 def _agent_strict_line(line: str) -> str:
     """What names alone do not catch in free text: a vessel's distance and bearing, sun times, a time zone."""
-    if _AGENT_RELATIVE_RE.search(line) or "[withheld]" in line:
-        line = _AGENT_BEARING_RE.sub("[withheld]", _AGENT_DISTANCE_RE.sub("[withheld]", line))
-    if _AGENT_SUN_RE.search(line):
-        line = _AGENT_CLOCK_RE.sub("[withheld]", line)
-    return _AGENT_ZONE_TEXT_RE.sub("[withheld]", line)
+    if _agent_search(_AGENT_RELATIVE_RE, line) or "[withheld]" in line:
+        line = _agent_sub(_AGENT_BEARING_RE, "[withheld]", _agent_sub(_AGENT_DISTANCE_RE, "[withheld]", line))
+    if _agent_search(_AGENT_SUN_RE, line):
+        line = _agent_sub(_AGENT_CLOCK_RE, "[withheld]", line)
+    return _agent_sub(_AGENT_ZONE_TEXT_RE, "[withheld]", line)
 
 
 def _agent_strict_text(text: str) -> str:
-    return "\n".join(_agent_strict_line(line) for line in text.split("\n"))
+    return "\n".join(_agent_guard(_agent_strict_line, line) for line in text.split("\n"))
 
 
-def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool) -> tuple[str, dict]:
+def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool,
+                         original: dict[str, Any] | None = None) -> tuple[str, dict]:
     """The question and context of an answer without lookups, made safe for a hosted model.
 
-    "context" is already the minimised copy.  The boat's own screen keeps using the original.
+    "context" is already the minimised copy.  The boat's own screen keeps using the original, which also
+    says which position and identity to look for in documents searched again.
     """
+    asked = " ".join(filter(None, (message, str(context.get("interpreted_question") or ""))))
     message = _agent_scrub_text(message, seed, share)
     if context.get("_bridge"):  # a closed schema of fixed labels and numbers: only the question is free text
         return message, context
@@ -9337,6 +9924,10 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
         context = {key: context[key] for key in ("query_plan", "question_type", "profile", "now_utc", "answer_mode",
                                                  "_location_withheld") if key in context}
         marks["_seed_unavailable"] = True
+    elif "local_docs" in context:  # searched again: the first search matched text a hosted model may not read
+        docs = {"local_docs": search_hosted_docs(asked, 4, seed, share)}  # stored text, so filtered as the first was
+        context = {**context, "local_docs": minimized_context(message, {**(original or context), **docs},
+                                                             share_identity=share)["local_docs"]}
 
     def place_row(node: Any) -> bool:
         if not isinstance(node, dict):
@@ -9370,7 +9961,8 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
                     out[name] = _agent_vessel_counts(seed["targets"])
                     marks["_vessel_counts"] = True
                 elif not hidden_key(name, value):
-                    out[_agent_scrub_text(name, seed, share)] = walk(value, "" if name in _AGENT_TEXT_KEYS else unit)
+                    out[_agent_new_key(_agent_scrub_text(name, seed, share), out)] = \
+                        walk(value, "" if name in _AGENT_TEXT_KEYS else unit)
             return out
         if isinstance(node, list):
             return [walk(item, unit) for item in node if not place_row(item)]
@@ -9642,11 +10234,145 @@ def _tool_maintenance_schedule(args: dict, caller: agent_tools.Caller) -> dict:
                           "data.next_by_date.title", "readings[].label"]}
 
 
+# Addresses that identify the boat's network.  When it is unclear whether text is one, it is withheld.
+_AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:_-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Za-z])")
+# xxxx.xxxx.xxxx, only when it has both a letter and a digit or is called a MAC on the same line.
+_AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
+# Twelve hex digits together, as device names end, with the same test; the last part of a UUID is left.
+_AGENT_BARE_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
+                                r"[0-9A-Fa-f]{12}(?![0-9A-Za-z])")
+# A local address written into a name or an id with "_" or "-".  "10" after a year, followed by a day, an hour
+# and a minute, is the month of a date in a file name.
+_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?:10|172|192|127|169|100)([_-])\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
+_AGENT_YEAR_BEFORE_RE = re.compile(r"(?<!\d)(?:19|20)\d\d[_-]\Z")
+_AGENT_OCTOBER_RE = re.compile(r"10[_-](?:0[1-9]|[12]\d|3[01])[_-](?:[01]\d|2[0-3])[_-][0-5]\d")
+_AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
+_AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
+_AGENT_DOTTED_TAIL_RE = re.compile(r"\.(\d{1,9})")  # a port, as packet listings write it, or one more section
+_AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}"
+                            r"(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:%\w+)?(?!\w)")
+# A name may start right after "[withheld]." when an earlier filter has taken its first part.
+_AGENT_TAILNET_RE = re.compile(r"(?i)(?:(?<![\w.-])|(?<=\]\.))(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
+_AGENT_TAILNET_COPY_RE = re.compile(_AGENT_TAILNET_RE.pattern.removesuffix(r"(?![\w-])"))
+
+
+
+def _agent_split_addresses(parts: tuple[str, ...], separators: tuple[str, ...], end: str) -> list[re.Pattern[str]]:
+    """An address with a tab before a separator, or one real line break or tab after one of them.
+
+    One pattern for each place, so that an address takes one break only and a numbered column stays.
+    """
+    patterns = []
+    for broken in range(-1, len(separators)):
+        pattern = parts[0]
+        for index, separator in enumerate(separators):
+            pattern += r"\t?" + separator + (_BREAK if index == broken else "") + parts[1]
+        patterns.append(re.compile(pattern + end))
+    return patterns
+# Four numbers right after one of these are a version, unless they are an address on a local network.
+# A written-out break before the word, "\\tversion", is a boundary too.
+_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:versi[o\u00f3]n|v)[ \t:=]{0,8}\Z")
+# Private (10, 172.16, 192.168), loopback, link-local and shared carrier-grade NAT ranges, as numbers so that
+# the public-tree check does not take them for a boat's own addresses.
+_AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network((start, prefix)) for start, prefix in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16), (0x7F000000, 8), (0xA9FE0000, 16), (0x64400000, 10)))
+_AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also strips distances from its line
+
+
+_AGENT_SPLIT_MAC_RES = _agent_split_addresses(
+    (r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}", r"[0-9A-Fa-f]{2}"), (r"([:_-])", r"\1", r"\1", r"\1", r"\1"), r"(?![0-9A-Za-z])")
+_AGENT_SPLIT_DOTTED_MAC_RES = _agent_split_addresses(
+    (r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}", r"[0-9A-Fa-f]{4}"), (r"\.", r"\."),
+    r"(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
+_AGENT_SPLIT_IPV4_RES = _agent_split_addresses(
+    (r"(?<!\d)(?<!\d\.)\d{1,3}", r"\d{1,3}"), (r"\.", r"\.", r"\."), r"(?!\d)")
+
+
+def _agent_local_address(found: str) -> bool:
+    octets = [int(part) for part in found.split(".")]  # "008" is still an octet
+    return max(octets) <= 255 and any(ipaddress.ip_address(bytes(octets)) in network for network in _AGENT_LOCAL_NETWORKS)
+
+
+def _agent_scrub_addresses(text: str) -> str:
+    """MAC and IP addresses and tailnet names, out of anything a hosted model reads."""
+    return _agent_guard(_agent_addresses, text)
+
+
+def _agent_addresses(text: str) -> str:
+    """Step 1 of _agent_scrub_addresses."""
+    if _NAMES_ONLY.get():
+        return text
+    def ipv6(match: re.Match[str]) -> str:
+        found, tail = match[0], ""
+        if found.endswith(":") and not found.endswith("::"):
+            found, tail = found[:-1], ":"
+        try:
+            ipaddress.ip_address(found)
+        except ValueError:
+            return match[0]
+        return _AGENT_ADDRESS_HIDDEN + tail if any(char.isdigit() for char in found) else match[0]
+
+    def ipv4(match: re.Match[str]) -> str:
+        octets = [int(part) for part in match[0].split(".")]  # "008" is still an octet
+        if max(octets) > 255:
+            return match[0]
+        local = _agent_local_address(match[0])
+        tail = _AGENT_DOTTED_TAIL_RE.match(match.string, match.end())
+        # "4.2.1.1.3" is a section number.  A local address, or a number too large for a section, is a port.
+        if tail and not local and int(tail[1]) <= 255:
+            return match[0]
+        # A bounded look back, so that a long text full of numbers stays quick.
+        # Never loosened, and never in a copy: there the word before may only look like "version".
+        if not local and not _COPY.get() \
+                and _AGENT_VERSION_BEFORE_RE.search(match.string, max(0, match.start() - 24), match.start()):
+            return match[0]
+        return _AGENT_ADDRESS_HIDDEN
+
+    def dotted_mac(match: re.Match[str]) -> str:
+        found = match[0]
+        mixed = re.search(r"\d", found) and re.search(r"[A-Fa-f]", found)
+        if mixed or _AGENT_MAC_LABEL_RE.search(match.string, max(0, match.start() - 32), match.start()):
+            return _AGENT_ADDRESS_HIDDEN
+        return found
+
+    text = _agent_sub(_AGENT_TAILNET_RE, _AGENT_ADDRESS_HIDDEN, text)
+    text = _agent_sub(_AGENT_MAC_RE, _AGENT_ADDRESS_HIDDEN, text)
+    text = _agent_sub(_AGENT_DOTTED_MAC_RE, dotted_mac, text)
+    text = _agent_sub(_AGENT_BARE_MAC_RE, dotted_mac, text)
+    def joined(match: re.Match[str]) -> str:
+        if _AGENT_OCTOBER_RE.fullmatch(match[0]) and _AGENT_YEAR_BEFORE_RE.search(
+                match.string[max(0, match.start() - 6):match.start()]):
+            return match[0]
+        return _AGENT_ADDRESS_HIDDEN if _agent_local_address(match[0].replace("_", ".").replace("-", ".")) else match[0]
+
+    text = _agent_sub(_AGENT_JOINED_IPV4_RE, joined, text)
+    text = _agent_sub(_AGENT_IPV6_RE, ipv6, text)
+    text = _agent_sub(_AGENT_IPV4_RE, ipv4, text)
+    # Whole addresses first: a break-tolerant pattern could start at a step number and leave the end behind.
+    if any(char in text for char in "\t\r\n"):
+        for patterns, repl in ((_AGENT_SPLIT_MAC_RES, _AGENT_ADDRESS_HIDDEN),
+                               (_AGENT_SPLIT_DOTTED_MAC_RES, dotted_mac), (_AGENT_SPLIT_IPV4_RES, ipv4)):
+            for pattern in patterns:
+                text = _agent_sub(pattern, repl, text)
+    return text
+
+
+def _agent_network_state(state: dict[str, Any]) -> bool:
+    """True when an entity's state is, or holds, a MAC or IP address or a tailnet name."""
+    value = str(state.get("state") or "").strip()
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    named = f"{state.get('entity_id')} {attributes.get('friendly_name') or ''}"
+    if re.search(r"(?i)version|firmware|software|revision", named):
+        return False
+    return _agent_scrub_addresses(value) != value
+
+
 def _agent_location_entity(state: dict[str, Any]) -> bool:
     entity_id = str(state.get("entity_id") or "")
     attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
     return (entity_id.split(".", 1)[0] in _AGENT_LOCATION_DOMAINS or _agent_place_label(entity_id)
             or _agent_place_label(attributes.get("friendly_name") or "") or "latitude" in attributes
+            or _agent_network_state(state)
             or bool(_AGENT_TIMEZONE_RE.match(str(state.get("state") or ""))))
 
 
@@ -9659,11 +10385,11 @@ def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
     for state in sorted(states, key=lambda item: str(item.get("entity_id"))):
         entity_id = str(state.get("entity_id") or "")
         compact = compact_ha_state(state)
-        if domain and entity_id.split(".", 1)[0] != domain:
-            continue
-        # Said whatever was searched for, so a search cannot test a guess about a place entity.
+        # Said whatever was asked for, so neither a search nor a domain can test a guess about a place entity.
         if caller.cloud and _agent_location_entity(state):
             withheld = ["position"]
+            continue
+        if domain and entity_id.split(".", 1)[0] != domain:
             continue
         shown = [entity_id, str(compact.get("friendly_name", ""))]
         if seed is not None:  # likewise for hidden names: match only the text a hosted model may read
@@ -9685,20 +10411,20 @@ def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
                           "readings[].unit", "readings[].label"]}
 
 
+_NO_HOSTED_HISTORY = "That entity's history is not available to a hosted model."
+
+
 def _tool_ha_entity_history(args: dict, caller: agent_tools.Caller) -> dict:
-    entity_id = (_AGENT_ALIASES.get() or {}).get(args["entity_id"], args["entity_id"])
+    entity_id = _agent_entity(args["entity_id"], caller)
     days = args.get("days") or 1
-    shown_id = _agent_alias(entity_id, caller)
-    if caller.cloud:
-        states = _agent_source("Home Assistant", get_ha_all_states)
-        state = next((item for item in states if item.get("entity_id") == entity_id), None)
-        # An entity that is not listed now cannot be checked for place data.
-        if state is None:
-            return {"ok": False, "summary": "That entity is not in Home Assistant now, so its history is not read."}
-        if _agent_location_entity(state):
-            return {"ok": False, "summary": "Location history is not shared with a hosted model.", "withheld": ["position"]}
+    if entity_id is None:
+        return {"ok": False, "summary": _NO_HOSTED_HISTORY, "withheld": ["position"]}
+    shown_id = _agent_alias(entity_id, caller)  # after the checks: a refusal must not use up an alias
     history = _agent_source("Home Assistant", lambda: ha_state_history(entity_id, days))
-    points = [{"time": item.get("last_changed") or item.get("last_updated"), "value": item.get("state")}
+    points = [{"time": item.get("last_changed") or item.get("last_updated"),
+               # The state may be unavailable now and have held an address before.
+               "value": _AGENT_ADDRESS_HIDDEN if caller.cloud and _agent_network_state(
+                   {"entity_id": entity_id, "state": item.get("state")}) else item.get("state")}
               for item in reversed(history)]
     numbers = [value for value in (safe_float(point["value"]) for point in points) if value is not None and math.isfinite(value)]
     unit = next((str(item["attributes"]["unit_of_measurement"]) for item in history
@@ -9769,7 +10495,9 @@ def _tool_system_status(args: dict, caller: agent_tools.Caller) -> dict:
 
 
 def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
-    found = _agent_source("The document index", lambda: search_local_docs(args["query"], limit=5))
+    found = _agent_source("The document index", lambda: search_hosted_docs(
+        args["query"], 5, _agent_seed(), caller.share_identity) if caller.cloud
+        else search_local_docs(args["query"], limit=5))
     results = [{"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "title": item.get("title") or "",
                 "excerpt": str(item.get("excerpt") or "")} for item in found]
     return {"summary": f"{len(results)} matching passage(s) in the boat's documents.", "data": {"results": results},
@@ -9816,19 +10544,15 @@ def _proposal_row(result: dict) -> dict[str, Any]:
             "heater": fixed.get("target_kind") == "heater"}
 
 
-def _proposal_entities(payload: dict, caller: agent_tools.Caller) -> None:
-    """Put real ids back for aliases, and keep a hosted model from probing what it may not see."""
-    states = None
+def _proposal_entities(payload: dict, caller: agent_tools.Caller) -> bool:
+    """Put real ids back for aliases.  False when a sensor or switch may not be used."""
+    states = _agent_source("Home Assistant", get_ha_all_states) if caller.cloud else None
     for key in ("sensor_entity", "target_entity"):
-        real = (_AGENT_ALIASES.get() or {}).get(payload[key], payload[key])
-        if ".boat_alias_" in real:
-            raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
-        if caller.cloud:
-            states = states if states is not None else _agent_source("Home Assistant", get_ha_all_states)
-            state = next((item for item in states if item.get("entity_id") == real), None)
-            if state is None or _agent_location_entity(state):
-                raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
+        real = _agent_entity(payload[key], caller, states)
+        if real is None or ".boat_alias_" in real:
+            return False
         payload[key] = real
+    return True
 
 
 def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
@@ -9843,7 +10567,9 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
     if caller.cloud and not _agent_seed()["ok"]:
         raise agent_tools.ToolUnavailable(_AGENT_SEED_UNAVAILABLE)
     payload = dict(args)
-    _proposal_entities(payload, caller)
+    if not _proposal_entities(payload, caller):  # counted, so that ids cannot be tried one after another
+        proposals.append({"outcome": "refused", "message": "That sensor or switch cannot be used."})
+        raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
     label = f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat"
 
     def failed(outcome: str, message: str) -> Exception:

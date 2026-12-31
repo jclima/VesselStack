@@ -355,7 +355,7 @@ protection.
 
 ### Inline Home Assistant Boat Chat
 
-Version 0.22.0 includes an optional Home Assistant custom component. It adds a
+Version 0.22.1 includes an optional Home Assistant custom component. It adds a
 **Boat Chat** item to the Home Assistant sidebar. It is an ask-only panel, not
 the full Boat Chat: it asks a question and shows the answer with the readings
 used. It has no Settings, maintenance, approvals or device list. It does not
@@ -742,7 +742,18 @@ Before sending, Boat Chat withholds:
 - items whose name or ID mentions sun, sunrise, sunset, dawn, dusk, moonrise,
   moonset, moon times, geocoded, address, nearest, time zone, tide or destination;
 - items whose name or ID mentions SSID, BSSID, a Wi-Fi or network name, a Wi-Fi
-  connection, an access point, or a public, external or WAN IP address;
+  connection, a hotspot, an access point, a MAC address, or a local, private,
+  LAN, public, external or WAN IP address, and entities whose state is an IP or
+  MAC address;
+- IP and MAC addresses and `*.ts.net` names in any text, including your question,
+  earlier turns and names. A MAC address is also found as twelve hex digits
+  (with a letter and a digit, or after a label such as “MAC”) or joined by `_`,
+  and a local IP address joined by `_` or `-`. An entity whose ID holds one is
+  given a stand-in ID. Four numbers right after `version` or `v` are kept
+  unless they are a local, loopback, link-local or shared carrier-grade NAT
+  address (as Tailscale uses). Other
+  four-part numbers are withheld, even when they are a version or a section
+  number;
 - Home Assistant IDs that contain `closest`, `nearby`, `mmsi`, `cpa` or `ais`;
 - your boat's name, MMSI and call sign, unless you chose to
   [share them](#sharing-boat-identity-with-cloud-providers). A name of two or
@@ -761,7 +772,91 @@ Before sending, Boat Chat withholds:
 The last filter is broad. A word such as “vessel”, “target” or “bearing” can
 withhold an exchange that had nothing to do with another boat.
 
-A search of Home Assistant names matches only the text that could be sent.
+Filtering has two steps. First, the whole text is matched as it stands and only
+what is found is replaced. Second, text that holds a written-out escape (`\u00e9`,
+`\n`, `\x41`, `&#65;`, `&Eacute;`, `&deg;`, `%41`) or a character that does not
+show (a zero-width space, a control character, a no-break space) is decoded and
+read again, with those characters gone and with them as spaces. With them gone, a
+match counts only where each end is a word boundary or a place where one was
+taken out, so a boat called “Sol” does not hide “Solar”. If either reading shows
+a private value, the whole string is replaced with `[withheld]`: that excerpt,
+that chat turn or that reading. In your Boat Chat instructions only the lines
+that hold it are replaced, up to three together. The same happens when escapes
+are nested too deeply to read. The selectors, joiners and keycap marks of emoji
+are not treated as hidden. Nor does a number merely beside a no-break or thin
+space withhold the string, but the string is still withheld if a private value or
+position can be read across the space. Where an escape or another hidden
+character is present, no exception applies in the second step: a public
+four-part number after `version` withholds the string, and a power reading such
+as `1,200 W` is read once more as a position, so only the reading is removed
+unless something private is found too. A reading written directly after a
+written-out break such as `\n` can still withhold the string.
+
+Boat names (yours, AIS targets and places) are also found with accents, `ß` or
+ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known
+position are found with a line break or tab inside them, and IP and MAC addresses
+with one after a dot, colon, underscore or hyphen.
+
+Positions are recognised in these forms, in either order, on one line or the next:
+
+- signed decimal degrees, with a point or a comma;
+- degrees with a hemisphere letter before or after; with two decimals or fewer and
+  a comma between, or the letter first, the letters must be capitals;
+- degrees and minutes, with or without seconds or a degree mark, and joined by
+  hyphens (`48-07.4N`, `48-07-24N`);
+- NMEA `ddmm.m` with a paired N/S and E/W value; a lone half needs `ddmm.mm` N or
+  S, or `dddmm.mm` E or W, in capitals;
+- latitude and longitude labels, keys and XML elements, a label above its value,
+  and “latitude is”, “of”, “at” or “(” before the number;
+- `geo:` addresses and common map links, including `!1d` to `!4d`, `#map=`,
+  `centerx:`/`centery:` and `cp=a~b`;
+- plus codes, and Maidenhead squares that are labelled as such.
+
+A half with a label or a hemisphere letter takes a bare signed partner with it,
+across at most two line breaks. A number equal to the boat's known position is
+withheld on its own.
+
+Everyday marks (`&amp;`, `&nbsp;`, `%20`, a Windows path, a byte-order mark at the
+start of a file) can get a whole passage or message withheld when it also holds
+something that looks private, such as a four-part version number, and such a
+passage may not be found by search. A power figure such as `1,200 W` may be
+withheld from ordinary text or a looked-up document passage; a reading looked up
+in its own field is not affected. Numbers that look like addresses are removed.
+With very large document folders, answers can be slower.
+
+Some limits: a value disguised in another way (hidden characters used to break it
+up, letters glued to it, look-alike letters, spelling it out, other encodings such
+as Base64) can pass, and so can a name
+hidden by two different invisible characters used differently before and inside
+it. Positions are not recognised as whole degrees without a mark, `4807N`,
+`x:`/`y:` keys, halves split by `|`, bare number columns in tables (unless they
+equal the known position), unlabelled grid squares, UTM and other grids, or
+words. Degrees, minutes and seconds separated by spaces with the longitude first,
+and a lone longitude such as `75-12.5 W` or `7512.50 W`, are not recognised. A
+hyphenated position directly after a word or dash keeps its first half. A position other than the boat's own broken inside a number by a line
+break, and an IPv6 address or `*.ts.net` name broken by one, can pass. So can an
+address broken twice or broken before its separator.
+
+A figure such as `1,200 W` reads like a west longitude. It is kept as power only
+where 0.22.0 kept it: in your Boat Chat instructions and in lookup results, with
+an ordinary space or none, unless it equals the boat's known position or a
+latitude is beside it. So a west longitude under 10 degrees written that way can
+pass there, although a looked-up document passage that holds a hidden character or
+written-out mark can lose it. In a question, an earlier turn, other text in an answer without
+lookups and in Telegram, the figure is withheld, and only the figure. A looked-up
+reading with its unit in a field of its own is not affected.
+Some over-hiding remains: short lists such as `[1,2.5]` or `1,2,3`, two numbers
+such as `3.5/1`, a commit ID of twelve hex digits, and from 10,000 up a power
+figure written with a comma, such as `12,345 W`, are withheld from free text. A
+reading with its unit in a field of its own stays.
+
+An entity that may not be sent cannot be read or used in a proposal by guessing
+its ID: the reply is the same as for an ID that does not exist.
+
+A search of Home Assistant names matches only the text that could be sent. So does
+a search of your documents: passages are filtered first, then matched and ranked
+by their words. The boat facts file is not searched for a hosted service; the
+boat overview lookup gives the fields that may be sent.
 
 Sun times or distances that you type in your question or in `BOAT_CHAT_AGENT.md`
 are sent. Solar output with its times can hint at sunrise and sunset, and so at

@@ -1,7 +1,7 @@
 {
   "domain": "vesselstack_boat_chat",
   "name": "VesselStack Boat Chat",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "homeassistant": "2026.6.4",
   "documentation": "https://github.com/jclima/VesselStack",
   "codeowners": [],

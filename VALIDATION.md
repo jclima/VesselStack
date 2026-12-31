@@ -153,6 +153,66 @@ Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
 
+## 0.22.1: what Boat Chat sends to a hosted AI service
+
+**What was checked**, on a development Mac with fictional data (2026-12-30 and
+2026-12-31). `4f42dde` is the last commit that changed code or tests. The commits
+after it change documentation only.
+
+At `4f42dde`:
+
+- `tests/run-python.sh`, run once from its own worktree with Python 3.15.2 and
+  the default `TMPDIR`: 5546 tests, 43 skipped, none failed.
+- The five `tests/*.cjs` checks; `tests/test-distribution.sh` with ShellCheck
+  0.11.0, no severity override and no exclusions; the `shellcheck -S error` step
+  from `ci.yml`; the public tree check; and `git diff --check` against 0.22.0.
+- In throwaway `vs-review-shell` containers (`--pull=never --network none`):
+  `test-build-package.sh`, `test-clean-install.sh`, `test-migrations.sh`,
+  `test-offline-install.sh`, `test-get-vesselstack.sh`,
+  `test-apps-controller.sh`, and `test-lifecycle.sh` with `--cap-add SYS_ADMIN
+  --security-opt apparmor=unconfined`.
+- Requests captured before they left, with sockets blocked, by three harnesses
+  covering the hosted providers, Ollama on another computer, lookups off and on,
+  web search, the Telegram bridge, and boat facts written as the installer does,
+  escaped and raw. No request from 0.22.1 held one of the made-up values they
+  look for (48, 18 and 47 cases). With 0.22.0 the same harnesses found such
+  values in 16, 18 and 47.
+- Every release tag from 0.4.1 to 0.22.0 probed with one made-up boat, OpenAI,
+  lookups off, for an accented name, a half-marked position, a comma-decimal
+  longitude, NMEA text and an IP address. The release notes give ranges only for
+  what this and the captures show.
+- Against 0.22.0, by calling the filters directly:
+  - 249,350 generated rows: none showed a value that 0.22.0 withheld.
+  - 118,716 rows with no-break and thin spaces typed inside values: 8 value shapes through two filters
+    (192 rows) left the decimals of a coordinate's minutes, such as
+    `.259W`. 1511
+    combinations of shape and filter (33,999 rows) were withheld whole where 0.22.0 did not.
+  - 657,024 rows through the request builder, made of readings beside
+    coordinate-like numbers: 1231 sent a number that 0.22.0 withheld (not
+    counting the digits of an escape typed in the input). In 776 the number is
+    glued to an accented letter, in 435 unlabelled decimal-comma numbers sit
+    beside line breaks, and in 20 they are joined by `+`. 324 of the glued rows
+    show the made-up boat's own position. This is not a claim that nothing 0.22.0
+    withheld can pass.
+- The last filter change (reading a text once more with a power figure as a
+  position), compared with the commit before it on the same sets: nothing that
+  commit and 0.22.0 both withheld is now sent. The only 21 rows flagged were the
+  digits of a written-out `\u200b` in the input itself.
+- Over-hiding, over 2116 passages from the repository's Markdown files and
+  bundled knowledge as collected for an earlier commit, with one made-up boat,
+  each of 40 short names as the boat or an AIS target, and all 40 as AIS targets:
+  no passage was withheld whole. With the ordinary boat 216 passages changed
+  against 42 in 0.22.0, and with 40 AIS targets 258 against 89.
+- Time: texts of 100,000 characters of repeated readings, separators, spaces,
+  digits and line breaks took up to 2.3 s each. Reading a text a second time made
+  the slowest of those cases about three times longer (0.4 s to 1.4 s). Very
+  large document folders were not timed.
+
+**Not checked:** no real AI service was contacted. No install on a physical
+Raspberry Pi, offline upgrade or lifecycle check on a real boat computer has been
+done. CI had not run when this was written. The tests not run by the commands above,
+such as the real systemd and Home Assistant container tests, were not run.
+
 ## 0.22.0: easy sign-in, the boat address and allowed heaters
 
 **What was checked**, on a development Mac with fictional data, at `99b7d70`

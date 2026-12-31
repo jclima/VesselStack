@@ -7,6 +7,151 @@ Semantic Versioning.
 
 No unreleased changes.
 
+## 0.22.1 - 2026-12-31
+
+A privacy fix for Boat Chat. **Update if you use an online AI service.**
+
+### What 0.22.0 and earlier could send
+
+You are affected if Boat Chat uses an online AI service, or a model on another
+computer. A model that runs on the boat computer keeps the text on board.
+**Turning Boat lookups off did not prevent it.** Every release tag from 0.4.1 to
+0.22.0 was probed with a made-up boat and documents, capturing one OpenAI request
+without lookups before it left. 0.22.0 was also captured with the other services
+and with lookups.
+
+- **A position, in part or whole.** 0.4.1 to 0.22.0 sent one from your documents
+  with a hemisphere letter on one half only (`N48.12345, -123.45678`) or in NMEA
+  text (`ddmm.mmmm`). 0.4.1 to 0.13.0 also sent comma decimals
+  (`37,123 N, 122,345 W`). 0.22.0 sent comma decimals in lookup results; assume
+  0.14.0 to 0.21.2 did too.
+  0.22.0 also sent the half-marked longitude over the Telegram bridge, and a
+  position with a degree sign from your boat facts, with lookups off or on.
+  Assume earlier releases did too.
+- **IP addresses** in your documents: 0.4.1 to 0.22.0.
+- **Your boat's name.** 0.4.1 to 0.21.0 sent an accented name (such as `É`) from
+  your documents or boat facts. 0.22.0 sent an accented name from your boat facts, with lookups
+  off or on. Assume 0.21.1 and 0.21.2 did too.
+- **MAC addresses** in your documents: 0.22.0. Assume earlier releases sent them.
+- Earlier checks, not repeated for this release, also found signed decimal
+  degrees, the `º` sign, `latitude`/`longitude` keys, `#map=` map links, labelled
+  grid squares and, in older releases, the MMSI and call sign written in your
+  documents. Assume your release sent them.
+- 0.22.0's filters also passed these forms (checked by calling the filters, not by
+  capturing requests): two decimals with a hemisphere letter
+  (`48.12 N, 123.46 W`), degrees joined by hyphens (`48-07.4N 123-27.4W`), map
+  links with `centerx:`/`centery:` or `cp=`, XML `<latitude>` elements,
+  `latitude is 48.12345`, `*.ts.net` names, a MAC address written as twelve hex
+  digits or with `_`, and a local IP address written with `_`. Assume the value of
+  a Home Assistant hotspot entity could be sent too.
+
+Assume earlier releases are affected by everything here. Releases before 0.4.1
+were not tested.
+
+### What to do
+
+1. Update to 0.22.1. [Upgrade guide](docs/UPDATING.md#upgrading-to-0221).
+2. Assume anything listed above that you had in documents, boat facts or chats
+   may have been sent. **Data already sent cannot be recalled**; the service's own retention
+   rules apply to it.
+3. Nothing else is needed. The document index rebuilds itself once.
+
+### What changes
+
+- A hosted service's document search removes hidden details before it matches,
+  ranks and counts passages. The boat facts file is no longer searched; the boat
+  overview lookup still gives the permitted fields. Ranking uses words only, so
+  results can come in a different order, or be empty for a boat fact. If the
+  search fails, the answer is given without documents. A model on the boat
+  computer searches as before. The document index is rebuilt once after the
+  update; if that fails, the old index stays.
+- Text that holds a written-out escape or a character that does not show is
+  checked again with it decoded. If a private value can be read there, the whole
+  excerpt, chat turn or reading is replaced with `[withheld]`; in your Boat Chat
+  instructions only the lines that hold it (up to three together) are. In that check a version number counts too, so text that only describes such an
+  example can be withheld. The selectors and joiners inside emoji
+  are not treated as hidden characters. Other text is redacted word by word.
+- Boat names (yours, AIS targets and places) are also found with accents, `ß` or
+  ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's
+  known position are found with a line break or tab inside them.
+- Positions are withheld in many more formats, usually both halves (see
+  [Limits](#limits) for exceptions); see [what is sent](docs/BOAT_CHAT.md). A
+  number beside a withheld position is withheld with it.
+- Short lists such as `[1,2.5]` or `1,2,3` are withheld, as 0.22.0 did. In free
+  text `12,345 W` is withheld as a possible longitude. A reading such as
+  `1,200 W` in ordinary text is withheld as in 0.22.0 where 0.22.0 withheld it
+  (your question, earlier turns, other text in an answer without lookups,
+  Telegram), and only the reading goes; a number merely beside a no-break or thin
+  space does not withhold the whole text, but the whole text is still withheld if
+  a private value or position can be read across the space. A
+  reading looked up in its own field is not affected, including one that carries
+  its unit in a field of its own; a lookup of a document passage can be.
+- Where a string holds a hidden character or written-out escape (`&amp;`, `%20`,
+  a byte-order mark) and also a reading such as `1,200 W`, only the reading goes,
+  unless something private is found too.
+- A no-break or thin space is not counted as a hidden character by itself; one
+  beside `v` or `version` can still withhold or redact a version number.
+  Decimals before `W` are no longer exempt as power, so a reading such as
+  `1,150.5 W` can be withheld as a position. Another vessel's MMSI written after
+  a sign such as `nº`, and degrees, minutes and seconds separated by spaces, are
+  withheld.
+- IP and MAC addresses and `*.ts.net` names are removed from all text a hosted
+  service gets. Twelve hex digits with both a letter and a digit count as a MAC
+  address, so a commit ID or serial number of that shape is removed too. Four
+  numbers are kept as a version number only right after `version` or `v`, and
+  never when they are a private or other local address, so `firmware 2.14.3.1`
+  or a section number can be removed.
+- An entity whose ID holds a hidden detail is read and used only by a stand-in
+  ID. A hosted service that asks for an entity it may not read gets the same
+  reply as for one that does not exist, in history and in automation proposals;
+  refused proposals count toward the three allowed in an answer. Asking for one
+  domain no longer shows whether it holds place data.
+- Home Assistant entities whose name mentions a Wi-Fi network, hotspot, MAC or
+  local or public IP address, or whose state is such an address, are withheld.
+- The Control Panel no longer waits forever if the Boat Chat settings override
+  file has been replaced by a pipe (a FIFO); it refuses it, as it does a link.
+
+### Limits
+
+- No filter catches everything. A value deliberately disguised with hidden
+  characters, glued to letters, spelled out, in another encoding or in a format
+  not recognised can pass. So can a position in forms other than those listed
+  (such as `4807N 12327W`, `x:`/`y:` keys, UTM or words), a bare number column in
+  a table (unless it equals the boat's known position), an IPv6 address or
+  `*.ts.net` name broken by a line break, and a position other than the boat's own
+  broken inside a number by a line break.
+- Degrees, minutes and seconds separated by spaces with the longitude first are
+  not recognised. A position joined by hyphens directly after a word or dash keeps
+  its first half. A longitude alone written as `75-12.5 W` or `7512.50 W` is not
+  withheld.
+- In ordinary text a figure such as `1,200 W` may be withheld as a possible
+  longitude, as in 0.22.0. A reading looked up in its own field is not affected; a
+  lookup of a document passage can be. In your Boat Chat instructions and in
+  lookup results such a figure is otherwise kept as power, as in 0.22.0 (a
+  looked-up document passage that holds a hidden character or written-out mark can
+  lose it), so a west
+  longitude under 10 degrees written alone that way passes unless it is the boat's
+  known position.
+- Everyday marks can get a whole passage or message withheld when it also holds
+  something that looks private, such as a four-part version number: `&amp;`,
+  `&nbsp;`, `%20`, a Windows path, or a file saved with a byte-order mark. Such a
+  passage may also not be found by search. A reading written straight after a
+  written-out break such as `\n` can get a whole passage withheld by itself.
+- Numbers that look like addresses are removed.
+- A name hidden by two different invisible characters used differently before and
+  inside it is not found.
+- A comparison with 0.22.0 on generated text found that 0.22.1 can send a few
+  unusual spellings of numbers and positions that 0.22.0 withheld.
+- A position with a written-out or hidden mark between its two halves can lose
+  only one of them.
+- With very large document folders, answers can be slower.
+- No real AI service was contacted in testing.
+- No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
+  real boat computer has been done.
+- **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
+  **Rolling back brings the problem back:** the older release sends these details
+  again.
+
 ## 0.22.0 - 2026-12-30
 
 > **Network warning:** Easy sign-in is the default only for boats with no

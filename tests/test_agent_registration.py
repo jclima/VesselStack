@@ -89,6 +89,7 @@ def sources(**overrides):
         "engine_run_history_summary": lambda *args, **kwargs: dict(ENGINE_RUN),
         "generic_influx_history_summary": lambda *args, **kwargs: json.loads(json.dumps(HISTORY)),
         "search_local_docs": lambda query, limit=8: [dict(item) for item in DOCS],
+        "search_hosted_docs": lambda query, limit, seed, share: [dict(item) for item in DOCS],
         "experience_status": lambda: json.loads(json.dumps(STATUS)),
     }
     patches.update(overrides)
@@ -193,7 +194,7 @@ class AgentRegistrationTests(Registered):
 
     def test_seed_is_used_when_the_question_read_no_position(self):
         docs = [{"path": "a.md", "line": "1", "title": "t", "excerpt": f"moored at {LAT:.4f}", "score": "1"}]
-        with sources(search_local_docs=lambda query, limit=8: docs):
+        with sources(search_hosted_docs=lambda query, limit, seed, share: docs):
             result = self.run_tool("search_docs", message="camera")
         self.assertNotIn("12.34", agent_tools.to_json(result))
         self.assertIn("position", result["withheld"])
