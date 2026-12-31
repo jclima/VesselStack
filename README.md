@@ -945,7 +945,10 @@ filter applies, and [no filter catches everything](CHANGELOG.md#limits). See
 
 **Limits:** a proposal changes nothing until you approve it, and expires after 15
 minutes. No heater is allowed by default. Keep the app's permission prompts on.
-Not tried on a real Pi, tailnet, AI app or heater.
+Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
+development Mac, with a stand-in for Boat Chat and made-up data, and listed the
+tools. Neither has asked for a reading. A real Pi, a real tailnet and a real
+heater are untried.
 
 **Operational impact:** one more service and port 8791. It is off after updating from
 0.22.1 or earlier, and later updates keep your choice.

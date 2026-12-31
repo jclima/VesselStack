@@ -1,7 +1,9 @@
 # Field check for connected AI apps
 
 Purpose: your first real try of [connected AI apps](BOAT_CHAT.md#connect-your-own-ai-app), in about 15 minutes. The
-feature is unreleased and has not been tried on real hardware, so write down anything that differs from "Expect".
+feature is unreleased. Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a development Mac, with a
+stand-in for Boat Chat and made-up data, and listed the tools. Neither has asked for a reading. A real Pi, a real
+tailnet and a real heater are untried, so write down anything that differs from "Expect".
 
 [Back to README](../README.md) · [Documentation index](README.md)
 

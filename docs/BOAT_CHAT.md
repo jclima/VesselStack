@@ -1393,8 +1393,10 @@ exit 75: another VesselStack operation is running.
 ## Connect your own AI app
 
 > [!NOTE]
-> Unreleased. It has not been tried on a real Raspberry Pi, a real tailnet, a
-> real Claude Code or Codex CLI, or a real heater.
+> Unreleased. Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server
+> on a development Mac, with a stand-in for Boat Chat and made-up data, and
+> listed the tools. Neither has asked for a reading. A real Pi, a real tailnet
+> and a real heater are untried.
 
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
@@ -1574,6 +1576,8 @@ expire before you can approve it. Ask again when you are back.
 
 - Keep the app's own permission prompts on. The app may be able to run commands
   on your computer.
+- Commands the AI app runs can probably read the key, which is one more reason
+  to keep permission prompts on.
 - Sensor names, messages and document text from your boat are sent to the AI.
   Text in them can mislead it.
 - Use **Read only** unless you need proposals.
@@ -1593,6 +1597,10 @@ sudo vesselstackctl agent client revoke NAME
 sudo vesselstackctl agent client revoke --all
 ```
 
+Removing does not wait for another VesselStack task in the Control Panel. If the
+list of apps cannot be saved, for example on a full disk, the message says
+whether the keys still work and what to do.
+
 **Turn off.** Choose **Turn off**, or run
 `sudo vesselstackctl agent-mcp disable`. The address is removed. Keys are kept.
 Boat lookups stays on; change it under **Connect your AI** if you do not want it.
@@ -1603,8 +1611,14 @@ apps off) and uninstall. Changing only Boat Chat's own crew passphrase removes
 nothing. Backups never hold keys. `sudo vesselstackctl remote disable` removes
 the tailnet address.
 
+**Before you move the boat to another Tailscale account,** turn connected apps
+off first.
+
 **If the address cannot be confirmed gone,** access is off and port 8791 stays
-held, so no other program can take the address. Finish with:
+held, so no other program can take the address. Connect Tailscale first with
+`sudo tailscale up`, because the command below fails offline. While the boat is
+offline, access stays off and the port stays held, and turning off finishes once
+Tailscale is connected. Then finish with:
 
 ```bash
 sudo tailscale serve --https=8791 off
@@ -1616,7 +1630,8 @@ If the command names another step, follow what it prints.
 **Uninstall stops in that case.** The keys are already deleted and nothing else
 is removed. Finish with the two commands above and run
 `sudo vesselstackctl uninstall` again, with the same options. Or remove Tailscale
-completely, including its saved state, and run uninstall again.
+completely, including its saved state, with `sudo apt-get purge tailscale`, and
+run uninstall again.
 
 ### Fix problems with a connected app
 
@@ -1635,6 +1650,8 @@ sudo vesselstackctl logs mcp
 | "That token is not accepted." | The key was removed or has expired, or the app was started without `VESSELSTACK_MCP_TOKEN`. Run the `read` line again, or add the app again. |
 | "Too many requests. Try again in a minute." | Wait a minute. |
 | "This app has used its 600 requests in 24 hours. Try again later." | Wait. Requests free up again 24 hours after they were made. |
+| Codex: "Environment variable VESSELSTACK_MCP_TOKEN ... is not set" | Codex was started in a terminal without the key. Run the `read` line there, then start Codex from that terminal. |
+| "The boat's clock looks wrong." when you add an app, or keys refused because of the boat's clock | Choose **Remove all apps**, then add each app again. |
 | "Too many proposals. Try again later." | Wait. All apps share this limit, and refused proposals count. |
 | "The boat is busy with other lookups." | Ask again shortly, or ask one thing at a time. |
 | "Boat lookups are turned off on this boat." | Turn lookups on. An app that is starting may only report that it cannot connect. |
@@ -1670,8 +1687,10 @@ already gone back, run `sudo tailscale serve --https=8791 off`, then
 
 ### Not tested yet
 
-Nothing here has been tried on a real Raspberry Pi, a real tailnet, a real Claude
-Code or Codex CLI, or a real heater. The tests use stand-ins and fictional data.
+Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
+development Mac, with a stand-in for Boat Chat and made-up data, and listed the
+tools. Neither has asked for a reading. A real Pi, a real tailnet and a real
+heater are untried. The tests use stand-ins and fictional data.
 For your first real try, follow the
 [field check](MCP-FIELD-CHECK.md).
 

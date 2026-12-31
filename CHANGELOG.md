@@ -19,7 +19,10 @@ ChatGPT and websites are not supported. See
   removes every connected app.
 - **Limits:** no filter catches everything. A proposal expires after 15 minutes,
   so one made while you are away usually expires. No heater is allowed by default.
-  Not tried on a real Raspberry Pi, tailnet, Claude Code, Codex CLI or heater.
+  Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a
+  development Mac, with a stand-in for Boat Chat and made-up data, and listed
+  the tools. Neither has asked for a reading. A real Pi, a real tailnet and a
+  real heater are untried.
 - **Verify:** `sudo vesselstackctl agent-mcp status`, then the
   [field check](docs/MCP-FIELD-CHECK.md).
 - **Rollback:** run `sudo vesselstackctl agent-mcp disable` before you go back to

@@ -37,7 +37,7 @@ Status is one of: built, planned (with its slice), answer-only, or not supported
 | Any of ~10 curated | M1 OpenRouter or Vercel key | Planned (slice 1) | Paste key, Test | Per token, one bill | Same, plus the gateway sees it | Outbound only |
 | Ollama | M1 | Planned (slice 1) | None | Free | Nothing if local | None |
 | Bedrock, Google direct | M1 | Answer-only | As today | Per token | As today | Outbound only |
-| Claude Code, Codex on a laptop | M2 local | Built (slice 3), not released. Not tried on real hardware or with a real app. | Vendor app sign-in, plus a VesselStack client token | Owner's plan or key | Tool results to that vendor | Tailnet HTTPS only |
+| Claude Code, Codex on a laptop | M2 local | Built (slice 3), not released. Claude Code 2.1.358 and Codex CLI 0.172.0 connected to the server on a development Mac, with a stand-in for Boat Chat and made-up data, and listed the tools. Neither has asked for a reading. A real Pi, a real tailnet and a real heater are untried. | Vendor app sign-in, plus a VesselStack client token | Owner's plan or key | Tool results to that vendor | Tailnet HTTPS only |
 | Claude Desktop local config | M2 local | Planned (slice 3). Unverified. | Same, via a stdio bridge | Owner's plan | Same | Tailnet only |
 | ChatGPT web | M2 tunnel | Planned (slice 5) | ChatGPT custom MCP, a Platform tunnel, and OAuth to the boat | Owner's plan | Same | Outbound-only tunnel from the Pi |
 | Claude web, mobile, Desktop connectors | M2 public | Planned (slice 5) | OAuth to the boat | Owner's plan (Free allows one custom connector) | Same | Public HTTPS on 443, opt-in, off by default |
