@@ -3,13 +3,15 @@
     sk(j, path, maxage) returns the value at `path` in the Signal K JSON `j`, or an empty string when it is
     missing or older than `maxage` seconds (0 = never stale).
     sk_any(j, paths, maxage) does the same for the first of several candidate paths that has a value. -#}
-{% macro sk(j, path, maxage=0) -%}
+{% macro sk(j, path, maxage=0, age_only=false) -%}
 {%- set ns = namespace(o=j, ok=true) -%}
 {%- for k in path.split('.') -%}
 {%- if ns.ok and ns.o is mapping and k in ns.o -%}{%- set ns.o = ns.o[k] -%}{%- else -%}{%- set ns.ok = false -%}{%- endif -%}
 {%- endfor -%}
 {%- if ns.ok and ns.o is mapping and ns.o.get('value') is not none -%}
-{%- if maxage > 0 -%}
+{%- if age_only -%}
+{{ timestamp_age(ns.o.get('timestamp')) }}
+{%- elif maxage > 0 -%}
 {%- set age = timestamp_age(ns.o.get('timestamp')) | float(-1) -%}
 {%- if age >= 0 and age <= maxage -%}{{ ns.o.value }}{%- endif -%}
 {%- else -%}{{ ns.o.value }}{%- endif -%}
@@ -37,4 +39,33 @@
 {%- set valid = v is mapping and lat is number and lat is not boolean and lon is number and lon is not boolean
    and lat >= -90 and lat <= 90 and lon >= -180 and lon <= 180 and age >= 0 -%}
 {{ 'unavailable' if not valid else ('fresh' if age <= 120 else 'stale') }}
+{%- endmacro %}
+
+{% macro valid_number(raw, key, max_si) -%}
+{%- set x = raw | float(0) -%}
+{%- if raw | is_number and (key != 'soc' or 0 <= x <= 1)
+    and (key not in ['rpm', 'time_left', 'voltage', 'shore_voltage'] or x >= 0)
+    and (max_si is none or x < max_si) -%}yes{%- endif -%}
+{%- endmacro %}
+
+{# Keep the reason when numeric availability hides an old or absent reading.
+   Follow the same candidate order as sk_any, including fallback after stale data. #}
+{% macro source_status(j, paths, maxage, key, max_si) -%}
+{%- set ns = namespace(status='missing', picked=false) -%}
+{%- for path in paths if not ns.picked -%}
+{%- set raw = sk(j, path) | trim -%}
+{%- if raw != '' -%}
+{%- set age = sk(j, path, 0, true) | float(-1) -%}
+{%- set valid = valid_number(raw, key, max_si) == 'yes' -%}
+{%- if age >= 0 and age <= maxage -%}
+{%- set ns.status = 'fresh' if valid else 'invalid' -%}
+{%- set ns.picked = true -%}
+{%- elif valid and age > maxage -%}
+{%- set ns.status = 'stale' -%}
+{%- elif ns.status == 'missing' -%}
+{%- set ns.status = 'invalid' -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{{ ns.status }}
 {%- endmacro %}

@@ -104,7 +104,7 @@ class RenderTests(unittest.TestCase):
                             package = load_yaml(out.files[render.PACKAGE_FILE][0].decode())
                             dashboard = load_yaml(out.files[render.DASHBOARD_FILE][0].decode())
                             self.assertEqual({"rest", "template", "command_line", "lovelace"} - set(package), set())
-                            self.assertEqual([v["title"] for v in dashboard["views"]], ["Boat", "Underway", "Energy & comfort", "System"])
+                            self.assertEqual([v["title"] for v in dashboard["views"]], ["Boat", "Underway", "Energy & comfort", "Away", "System"])
                             resource = package["rest"][0]
                             self.assertEqual("headers" in resource, bool(token))
                             if token:
@@ -370,6 +370,114 @@ class JinjaTests(unittest.TestCase):
                     state = self.run_template(sensors[name]["value_template"], tree)
                     self.assertEqual(self.run_template(sensors[name]["availability"], tree), "True")
                     self.assertAlmostEqual(float(state), conversions.convert_and_round(convert, raw, precision), places=6)
+
+    def test_watch_source_quality_and_bank_values_end_to_end(self):
+        tree = {"electrical": {"batteries": {"aux": {}}}}
+        bank = tree["electrical"]["batteries"]["aux"]
+        now = NOW.isoformat()
+        bank.update(voltage={"value": 12.6, "timestamp": now},
+                    temperature={"value": 293.15, "timestamp": now},
+                    capacity={"stateOfCharge": {"value": 0, "timestamp": now}})
+        inv = inventory.build(READINGS, None, {"ok": True, **catalog.extract_leaves(tree, NOW)}, None)
+        b = render.render(inv, "metric", "Test Boat", URL).build
+        env = self.env()
+        templates = {"sensor." + r["unique_id"]: (env.from_string(r["value_template"]),
+                     env.from_string(r["availability"]) if "availability" in r else None,
+                     r.get("unit_of_measurement")) for r in b.rest_sensors}
+        env.globals["state_attr"] = lambda eid, key: templates[eid][2]
+        card = env.from_string(render._bank_lines(b, b.ent["battery"]["aux"], detail=True))
+        for current, expected in (
+            ({}, "missing"), ({"value": 0}, "invalid"),
+            ({"value": -2, "timestamp": "2026-01-01T11:58:29Z"}, "stale"),
+            ({"value": -2, "timestamp": "2026-01-01T11:58:30Z"}, "-2.0 A · fresh"),
+            ({"value": "unknown", "timestamp": now}, "invalid"),
+            ({"value": 0, "timestamp": now}, "0.0 A · fresh"),
+            ({"value": 3.5, "timestamp": now}, "+3.5 A · fresh"),
+        ):
+            bank["current"] = current
+            states = {eid: value.render(value_json=tree).strip() for eid, (value, avail, _) in templates.items()
+                      if avail is None or avail.render(value_json=tree).strip() == "True"}
+            result = card.render(states=lambda eid: states.get(eid, "unavailable"))
+            self.assertIn("Net current · **" + expected + "**", result)
+            self.assertIn("Charge · **0 % · fresh**", result)
+            self.assertIn("Voltage · **12.6 V · fresh**", result)
+            self.assertIn("Net power · **missing**", result)
+            self.assertIn("Battery temperature · **20.0 °C · fresh**", result)
+            if expected in ("missing", "invalid", "stale"):
+                raw = templates[b.ent["battery"]["aux"]["current"]][0]
+                self.assertEqual(raw.render(value_json=tree), "None")
+        bank["capacity"]["stateOfCharge"]["value"] = 1.2
+        self.assertEqual(templates[b.ent["battery"]["aux"]["soc"]][1].render(value_json=tree), "False")
+
+        self.assertEqual(templates[b.quality[b.ent["battery"]["aux"]["soc"]]][0].render(value_json=tree), "invalid")
+
+    def test_numeric_bounds_and_candidate_order_match_source_status(self):
+        b = rendered(FIXTURES[0], "metric")[1].build
+        now = NOW.isoformat()
+        old = "2026-01-01T10:00:00Z"
+        for key, rejected, accepted in (
+            ("soc", [-0.1, 1.2], [0, 1]), ("voltage", [-1], [0]),
+            ("rpm", [-1], [0]), ("time_left", [-1, 864000, 864001], [0, 863999]),
+        ):
+            entry = next(e for e in READINGS["battery"] + READINGS["engine"] if e["key"] == key)
+            b._reading(entry, "Test " + key, ["first", "second"])
+            value, status = b.rest_sensors[-2:]
+            env = self.env()
+            available = env.from_string(value["availability"])
+            quality = env.from_string(status["value_template"])
+            fallback = {"value": 0, "timestamp": now}
+            cases = [(x, now, {}, "fresh") for x in accepted]
+            cases += [(x, now, fallback, "invalid") for x in rejected]
+            cases += [(rejected[0], old, {}, "invalid"), (0, old, {}, "stale"),
+                      (0, old, fallback, "fresh"), (0, "bad", fallback, "fresh")]
+            for raw, stamp, second, expected in cases:
+                with self.subTest(key=key, raw=raw, stamp=stamp, expected=expected):
+                    tree = {"first": {"value": raw, "timestamp": stamp}, "second": second}
+                    self.assertEqual(available.render(value_json=tree), str(expected == "fresh"))
+                    self.assertEqual(quality.render(value_json=tree), expected)
+
+    def test_remote_watch_ac_recovery(self):
+        now = NOW.isoformat()
+        phase = {"lineNeutralVoltage": {"value": 120, "timestamp": now}}
+        tree = {"electrical": {"ac": {"feed": {"phase": {"A": phase}}}}}
+        inv = inventory.build(READINGS, None, {"ok": True, **catalog.extract_leaves(tree, NOW)}, None)
+        b = render.render(inv, "metric", "Test Boat", URL).build
+        eid = b.watch["AC voltage feed"]
+        sensors = {"sensor." + r["unique_id"]: r for r in b.rest_sensors}
+        row = sensors[eid]
+        card = self.env().from_string(render._away(b)["sections"][1]["cards"][1]["content"])
+        for sample, expected in (
+            ({"value": -12, "timestamp": now}, "invalid"),
+            ({"value": 0, "timestamp": now}, "0.0 V · fresh"),
+            ({}, "missing"), ({"value": "bad", "timestamp": now}, "invalid"),
+            ({"value": 120, "timestamp": "2026-01-01T11:59:59Z"}, "stale"),
+            ({"value": 120, "timestamp": now}, "120.0 V · fresh"),
+        ):
+            phase["lineNeutralVoltage"] = sample
+            states = {b.quality[eid]: self.run_template(sensors[b.quality[eid]]["value_template"], tree)}
+            if self.run_template(row["availability"], tree) == "True":
+                states[eid] = self.run_template(row["value_template"], tree)
+            self.assertEqual(eid in states, expected.endswith("fresh"))
+            result = card.render(states=lambda e: states.get(e, "unavailable"),
+                                 state_attr=lambda e, k: sensors[e][k])
+            self.assertIn("AC voltage feed · **" + expected + "**", result)
+
+    def test_discovered_ac_and_temperature_use_catalog_freshness_and_units(self):
+        sample = {"timestamp": NOW.isoformat(), "value": 293.15}
+        tree = {"environment": {"inside": {"temperature": sample}},
+                "electrical": {"ac": {"feed": {"phase": {"A": {"lineNeutralVoltage": sample}}}}}}
+        inv = inventory.build(READINGS, None, {"ok": True, **catalog.extract_leaves(tree, NOW)}, None)
+        for units, unit in (("us_customary", "°F"), ("metric", "°C")):
+            b = render.render(inv, units, "Test Boat", URL).build
+            sensors = {r["name"]: r for r in b.rest_sensors}
+            self.assertEqual(sensors["VesselStack Cabin temperature"]["unit_of_measurement"], unit)
+            self.assertEqual(sensors["VesselStack AC voltage feed"]["unit_of_measurement"], "V")
+            self.assertNotIn("underway", [v["path"] for v in render.build_dashboard(b)["views"]])
+            self.assertIn("Shore power · **unconfirmed**", str(render._away(b)))
+            sample["timestamp"] = "2026-01-01T11:59:59Z"
+            for name, expected in (("Cabin temperature", "fresh"), ("AC voltage feed", "stale")):
+                row = sensors["VesselStack " + name + " source status"]
+                self.assertEqual(self.run_template(row["value_template"], tree), expected)
 
     def test_missing_and_stale_readings_are_unavailable(self):
         sensors, tree = self.sensors(FIXTURES[1])

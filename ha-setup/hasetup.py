@@ -432,6 +432,13 @@ def plan_files(tree, rendered, state, force):
         else:
             action = "force" if force else "keep"
         rows.append({"rel": rel, "action": action, "mode": mode, "data": data, "current": current})
+    if state and state.get("generator") != render.GENERATOR_REVISION:
+        dependencies = {render.PACKAGE_FILE, render.TEMPLATE_FILE, render.DASHBOARD_FILE}
+        edited = [r["rel"] for r in rows if r["rel"] in dependencies and r["action"] in ("keep", "force")]
+        if edited:
+            raise Fail("Cannot upgrade the Home Assistant package, template and dashboard together. "
+                       "Save your edits separately, restore the original generated files, then run "
+                       "sudo vesselstackctl ha-setup apply. Edited files: " + ", ".join(edited))
     if not rendered.files.get(SECRETS_REL) and recorded.get(SECRETS_REL):
         current = tree.read(SECRETS_REL)
         if current is not None and sha(current) == recorded[SECRETS_REL]:

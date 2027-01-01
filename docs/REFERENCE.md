@@ -1205,7 +1205,7 @@ To get ready-made sensors and a dashboard for the boat's Signal K data, run the 
 speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fuel rate, alternator, hours),
 each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
 provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
-`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). Boat includes a compact comfort summary when numeric
+`BOAT_NAME` (views Boat, Underway, Energy & comfort, Away, System). Boat includes a compact comfort summary when numeric
 temperature or humidity readings exist and a core-reading coverage count; when readings are missing, the count points to
 System. System lists live coverage gaps and provides the `ha-setup plan` command when no core readings are configured.
 Battery detail is kept in Energy & comfort rather than duplicated in Aboard. An empty Underway view is omitted. The Comfort card lists every temperature and humidity sensor
@@ -1222,14 +1222,63 @@ sudo vesselstackctl ha-setup status          # what was generated, whether you e
 sudo vesselstackctl ha-setup remove          # take it out again (asks first; --yes skips the question, --purge also forgets your labels)
 ```
 
-`plan` is read-only and previews the generated files, entities and actual dashboard view tabs. Add `--json` for scripts, and inspect `dashboard.views`. The generated dashboard is revision 3. Position freshness is checked at 120 s on polling, while tank data has no age cutoff.
+`plan` is read-only and previews the generated files, entities and actual dashboard view tabs. Add `--json` for scripts, and inspect `dashboard.views`. The generated dashboard is revision 4.
 `apply` validates Home Assistant configuration and restarts Home Assistant only after the check passes. With `--force`, an
 edited generated file is copied to the root-only backup area before replacement. `status` reports generated, edited and out-of-date files. `remove` removes the managed setup and leaves
 owner configuration alone. The starter adds no dependencies and keeps the existing 10 s Signal K polling cadence.
 
+**Upgrading from revision 3.** The dashboard uses status sensors from the package, which imports the
+Jinja helper. If you edited any of these three files, `plan` and `apply` list the affected paths and
+stop before writing the upgrade, even with `--force`. Save your edits separately and restore the original
+generated files from your backup. Run `sudo vesselstackctl ha-setup plan` again. If you cannot restore
+the originals, keep revision 3 in place. A failed configuration check rolls the staged files back together.
+
 When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
 The port comes from `HOME_ASSISTANT_URL` when that is set (for `http://127.0.0.1:18123` the address is
 `http://<this machine's host name>:18123/vesselstack-boat`; a non-loopback address in the URL is used as the host), else 8123.
+
+**Away and battery history in revision 4.** Open **Away** for the local Captain’s Briefing and Remote Watch.
+The briefing shows primary bank charge or voltage, position status, speed, depth, configured engine speeds
+and cabin and outside temperatures. Remote Watch shows each bank and any detected phase A line-to-neutral AC voltage. An inverter
+or generator can also supply AC. Shore power stays unconfirmed. Away adds no remote access, location sharing,
+AI calls, forecasts, switches or notifications.
+
+In **Energy & comfort**, Battery Detective lists each bank separately. Check the current sign against your
+instrument under a known load and while charging. Net current cannot identify individual loads or prove a shunt
+is fitted. Voltage alone cannot establish charge or battery chemistry. A reported `0 %` is a reading.
+Boat falls back to voltage when charge is unavailable. The dashboard sets no battery alarm limits.
+The 24 h graphs show Home Assistant history for detected voltage, charge, current and power. Without a probe,
+graphs use configured sensors. History depends on Recorder, retention and exclusions. A blank or partial graph
+cannot establish overnight use. The briefing makes no historical claims.
+
+**System** includes a sensor audit for position and time-limited numeric readings. At each poll, `fresh`
+means valid and within the age limit, `stale` means valid but older and `missing` means no value. Check the source value,
+timestamp and clock for `invalid`. An unsupported path, failed poll or unusable reading can show
+`unavailable`. A disconnected screen can still show the last poll. Check connectivity before relying on it.
+The limits are 30 s for AC voltage, 60 s for navigation and air temperatures, 120 s for position, engine
+and bank readings, 900 s for reported battery time left and 7200 s for tide heights. Engine hours and
+tank readings have no age check. Core coverage counts a bank with either voltage or charge.
+
+**Operational impact.** Revision 4 adds source status sensors to the existing poll. These can add Recorder
+entries. An empty inventory omits the REST resource. Discovery uses `environment.inside.temperature`,
+`environment.outside.temperature`, `electrical.ac.*.phase.A.lineNeutralVoltage` and
+`electrical.batteries.*.temperature` when present. Reapply with equipment reporting to refresh optional
+sensors and graphs. Negative RPM, bank or AC voltage and time left are invalid. So are charge outside
+0–100 % and time left at or above 864000 s. Zero AC voltage remains valid. For alternate paths, an old
+or unusable timestamp allows a fallback. An in-date invalid value stops selection and shows as invalid. Existing answers and managed file protections carry forward. No installer action is required.
+
+**Verify.** Preview with `sudo vesselstackctl ha-setup plan --json`. Check `dashboard.views` and resolve
+entity collisions before applying. After `sudo vesselstackctl ha-setup apply`, check
+`sudo vesselstackctl ha-setup status`. Compare the signs, units and gaps with your instruments.
+Revision 4 still needs disposable Home Assistant acceptance. Use fictional data to check phone layout,
+loss and recovery of the feed, Recorder gaps, configuration validation, restart, upgrade from revision 3,
+owner dashboard preservation and removal. Follow **Rollback** below to remove the starter.
+
+**Later work.** Plan configurable, opt-in watch rules and alerts first, then departure and return
+checklists, slip and anchor advisories, trip and voyage history with replay, and separate AIS and tide
+modules. These remain outside revision 4. The existing tide tiles still use Signal K.
+
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 **Entity id collisions.** `plan` and `apply` read Home Assistant's `.storage/core.entity_registry` (read only, never
 changed) when it exists and warn when an entity id they would create is already registered to another platform or unique
@@ -1244,7 +1293,7 @@ Signal K (the same read `vesselstackctl display catalog` uses; the token in `SIG
 only numeric readings are looked at, and a position is never read, only whether one exists), the boat profile
 (`config/boat-profile.json`, only when it differs from the built-in two-engine default), and finally questions.
 Equipment you declare but Signal K is not reporting (engines off) is still generated: its sensors show
-`unavailable`, its dashboard cards stay hidden and a hint says the engine is off. Equipment neither declared nor seen is
+`unavailable`, the RPM gauge stays hidden and a hint reports missing RPM. Equipment neither declared nor seen is
 left out. `apply --yes` uses those sources without asking; `apply --answers-stdin` takes the answers as JSON
 (`{"engines":[{"id":"port","label":"Port"}],"batteries":[{"id":"shunt","label":"House"}],"tanks":[{"kind":"fuel","id":"0","label":"Fuel"}]}`),
 for a future Control Panel page. Labels, ids and the dashboard title (`BOAT_NAME`) are reduced to ASCII letters, digits, space,
@@ -1253,7 +1302,7 @@ tanks are generated: when Signal K reports more, the first ones are kept and the
 
 **What it writes**, under the Home Assistant configuration directory (`<VESSELSTACK_DATA>/homeassistant/`), owned by
 root, mode 0644 (the secrets file 0600), each starting with a "generated by vesselstackctl ha-setup - do not edit" header:
-`vesselstack/packages/boat.yaml` (one REST resource polling Signal K every 10 s, the sensors, template sensors and the
+`vesselstack/packages/boat.yaml` (one REST resource polling Signal K every 10 s when readings are configured, the sensors, template sensors and the
 dashboard registration), `vesselstack/dashboard.yaml`, `custom_templates/vesselstack_signalk.jinja` (the helper that
 returns a reading or nothing when it is missing or stale) and, only when Signal K needs a token,
 `vesselstack/secrets.yaml` (the token as an `Authorization` header). The only change to `configuration.yaml` is one managed
@@ -1360,7 +1409,7 @@ generated one keeps working. Sensors you add yourself in Home Assistant appear i
 
 **Limitations.** Signal K path variants are handled for coolant temperature (`temperature` or `coolantTemperature`), depth
 and a few navigation readings; other paths need your own sensors. Fuel remaining appears only when Signal K reports
-`currentVolume` for every fuel tank. Endurance and range are never placed on the generated dashboard. No alarms, watch mode, anchor or dock helpers, or automations are
+`currentVolume` for every fuel tank. Endurance and range are never placed on the generated dashboard. No alarms, active watch rules, anchor or dock helpers, or automations are
 generated (use the blueprints). The tool does not read or write Home Assistant's UI storage. Rounding in Home Assistant
 templates differs from the displays by at most one unit in the last place on exact halves.
 

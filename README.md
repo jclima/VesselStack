@@ -959,7 +959,22 @@ Boat Chat converts known Home Assistant readings to your preferred units, honour
 
 Boat Chat history counts only your own boat. It reads the InfluxDB points that the Signal K plugin marks with `self` = `true`, plus pitch, roll and yaw, which the plugin never marks. **Operational impact:** there is no migration. Answers do not change where only your boat is recorded. If your Signal K server also records other vessels, such as AIS targets, they are no longer mixed in. Home Assistant history is not affected. `scripts/cruise-efficiency.py` follows the same rule. To verify, ask for your speed over ground for yesterday and compare it with your instruments or log. To roll back, restore the pre-update backup; the installer refuses downgrades.
 
-The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default. Start with `sudo vesselstackctl ha-setup plan` to preview the actual dashboard views. Add `--json` for scripts. Boat shows a compact comfort summary when readings exist, a coverage count that points to System when readings are missing, and a primary battery value that falls back from charge to voltage. System lists live coverage gaps and gives the setup command when no core readings are configured. Battery detail stays in Energy & comfort rather than being duplicated in Aboard. Apply only when the preview is right with `sudo vesselstackctl ha-setup apply`. Use `sudo vesselstackctl ha-setup status` to check generated files and `sudo vesselstackctl ha-setup remove` to remove the managed setup. Engine status says running when any valid RPM is above 300, otherwise it needs every configured engine RPM. Fuel totals, endurance and range stay unavailable when their inputs are incomplete, invalid or negative. The map shows a position only while it is fresh. Keep independent marine instruments and alarms available.
+The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default.
+Dashboard revision 4 adds **Away** with a local Captain’s Briefing and read-only Remote Watch.
+Check **System** for stale, missing or invalid readings. In **Energy & comfort**, Battery Detective shows
+signed current per bank and up to 24 h of available Home Assistant history. Boat keeps its comfort summary
+and falls back to voltage when charge is unavailable. Zero charge and zero AC voltage still display. Negative AC voltage is invalid. The map needs a fresh
+position. Missing engine readings can leave engine status unknown and fuel estimates unavailable.
+
+Before upgrading from revision 3, save any edits to the managed package, Jinja helper or dashboard
+separately and restore the original files. An upgrade stops if any of those edits remain, even with
+`--force`. The three files must upgrade together.
+
+**Operational impact.** Source status sensors share the 10 s Signal K poll. Away adds no remote access
+or alerts. Keep independent instruments and alarms available. **Verify** the tabs and sensors with
+`sudo vesselstackctl ha-setup plan --json`. Apply with `sudo vesselstackctl ha-setup apply` when ready
+for a Home Assistant restart. Check `sudo vesselstackctl ha-setup status`. **Rollback** with
+`sudo vesselstackctl ha-setup remove`. Keep your own dashboard in a separate file.
 
 **Pair a phone.** In easy sign-in you can simply type the boat code once on each device ([daily use](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes)). You can also use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 

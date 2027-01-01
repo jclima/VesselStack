@@ -21,7 +21,7 @@ import catalog  # noqa: E402
 import inventory  # noqa: E402
 import yamlout  # noqa: E402
 
-GENERATOR_REVISION = 3
+GENERATOR_REVISION = 4
 # Always exits 0 (an unreadable zone gives an empty value, which the availability template turns into "unavailable").
 CPU_COMMAND = "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true"
 # Where the YAML dashboard is registered: "package" puts `lovelace: dashboards:` into the generated package
@@ -173,6 +173,10 @@ def _device_class(entry: dict, readings: dict, unit: str):
     return readings["device_classes"].get(entry.get("quantity"))
 
 
+def _validation_args(entry: dict) -> str:
+    return f"{entry['key']!r}, {entry.get('max_si', 'none')}"
+
+
 def _sensor_row(reg: Registry, readings: dict, entry: dict, name: str, paths: list, units: str, extra_icon=None) -> tuple:
     """(entity id, REST sensor dict) for one reading of the Signal K document."""
     entity_id, slug = reg.add("sensor", name)
@@ -186,11 +190,12 @@ def _sensor_row(reg: Registry, readings: dict, entry: dict, name: str, paths: li
         row["availability"] = imp + "{{ " + pick + " != '' }}"
     else:
         convert, unit, precision = _quantity(entry, units)
-        row["value_template"] = imp + "{% set x = " + pick + " | float(0) %}{{ " + jinja_number(convert, precision) + " }}"
-        avail = pick + " | is_number"
-        if entry.get("max_si") is not None:
-            avail = f"{pick} | is_number and ({pick} | float(0)) < {entry['max_si']}"
-        row["availability"] = imp + "{{ " + avail + " }}"
+        source = ("{% from '" + TEMPLATE_IMPORT + "' import " + func + ", valid_number %}"
+                  "{% set raw = " + pick + " %}")
+        avail = "valid_number(raw, " + _validation_args(entry) + ") == 'yes'"
+        row["availability"] = source + "{{ " + avail + " }}"
+        row["value_template"] = (source + "{% if " + avail + " %}{% set x = raw | float %}{{ " +
+                                 jinja_number(convert, precision) + " }}{% else %}{{ none }}{% endif %}")
         row["unit_of_measurement"] = unit
         dc = _device_class(entry, readings, unit)
         if dc:
@@ -217,6 +222,9 @@ class Build:
         self.url = catalog._rest_url(signalk_url)
         self.reg = Registry()
         self.ent: dict = {"nav": {}, "tide": {}, "engine": {}, "battery": {}, "tank": {}, "tpl": {}, "pos": None, "cpu": None}
+        self.watch: dict = {}
+        self.quality: dict = {}
+        self.observed_battery_readings: set = set()
         self.rest_sensors: list = []
         self.templates: list = []
         self._sensors()
@@ -251,15 +259,32 @@ class Build:
             path = path.replace("{" + key + "}", value)
         return path
 
+    def _reading(self, entry: dict, name: str, paths: list) -> str:
+        eid, row = _sensor_row(self.reg, self.readings, entry, name, paths, self.units)
+        self.rest_sensors.append(row)
+        if entry["max_age"] and not entry.get("text"):
+            status_name = name + " source status"
+            status, slug = self.reg.add("sensor", status_name)
+            self.quality[eid] = status
+            self.rest_sensors.append({
+                "name": status_name, "unique_id": slug,
+                "value_template": ("{% from '" + TEMPLATE_IMPORT + "' import source_status %}"
+                                   "{{ source_status(value_json, " + repr(paths) + ", " + str(entry["max_age"]) +
+                                   ", " + _validation_args(entry) + ") }}")})
+        return eid
+
     def _sensors(self) -> None:
-        inv, readings, units = self.inv, self.readings, self.units
+        inv, readings = self.inv, self.readings
+        for entry in inv["watch"]:
+            label = {"cabin_temp": "Cabin temperature", "air_temp": "Outside temperature",
+                     "shore_voltage": "AC voltage " + entry["slug"].replace("_", " ")}[entry["key"]]
+            self.watch[label] = self._reading(entry, "VesselStack " + label, [entry["path"]])
         for entry in readings["navigation"]:
             if not inv["navigation"].get(entry["key"]):
                 continue
             paths = [self.pins[f"single.{entry['key']}"]] if f"single.{entry['key']}" in self.pins else entry["paths"]
-            eid, row = _sensor_row(self.reg, readings, entry, "VesselStack " + entry["name"], paths, units)
+            eid = self._reading(entry, "VesselStack " + entry["name"], paths)
             self.ent["nav"][entry["key"]] = eid
-            self.rest_sensors.append(row)
         if inv["has_position"] or not inv["probe"]:
             eid, slug = self.reg.add("sensor", "VesselStack position")
             imp = "{% from '" + TEMPLATE_IMPORT + "' import position_status %}"
@@ -273,9 +298,8 @@ class Build:
         if inv["tide"]:
             for entry in readings["tide"]:
                 paths = [self.pins[f"single.{entry['key']}"]] if f"single.{entry['key']}" in self.pins else entry["paths"]
-                eid, row = _sensor_row(self.reg, readings, entry, "VesselStack " + entry["name"], paths, units)
+                eid = self._reading(entry, "VesselStack " + entry["name"], paths)
                 self.ent["tide"][entry["key"]] = eid
-                self.rest_sensors.append(row)
         for engine in inv["engines"]:
             ents = self.ent["engine"].setdefault(engine["slug"], {})
             for entry in readings["engine"]:
@@ -283,17 +307,21 @@ class Build:
                     continue
                 paths = self._paths(entry, "engine", engine["id"], {"i": engine["id"]})
                 name = f"VesselStack engine {engine['slug'].replace('_', ' ')} {entry['name']}"
-                eid, row = _sensor_row(self.reg, readings, entry, name, paths, units)
+                eid = self._reading(entry, name, paths)
                 ents[entry["key"]] = eid
-                self.rest_sensors.append(row)
         for bank in inv["batteries"]:
             ents = self.ent["battery"].setdefault(bank["slug"], {})
+            seen = inv["found"]["batteries"].get(bank["id"], set())
             for entry in readings["battery"]:
                 paths = self._paths(entry, "battery", bank["id"], {"i": bank["id"]})
+                observed = not seen.isdisjoint(paths)
+                if entry.get("optional") and not observed:
+                    continue
                 name = f"VesselStack battery {bank['slug'].replace('_', ' ')} {entry['name']}"
-                eid, row = _sensor_row(self.reg, readings, entry, name, paths, units)
+                eid = self._reading(entry, name, paths)
                 ents[entry["key"]] = eid
-                self.rest_sensors.append(row)
+                if observed:
+                    self.observed_battery_readings.add(eid)
         for tank in inv["tanks"]:
             ident = f"{tank['kind']}.{tank['id']}"
             ents = self.ent["tank"].setdefault((tank["kind"], tank["slug"]), {})
@@ -303,9 +331,8 @@ class Build:
                 paths = self._paths(entry, "tank", ident, {"k": tank["kind"], "i": tank["id"]})
                 kind = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", tank["kind"]).lower()
                 name = f"VesselStack tank {kind} {tank['slug'].replace('_', ' ')} {entry['name']}"
-                eid, row = _sensor_row(self.reg, readings, entry, name, paths, units)
+                eid = self._reading(entry, name, paths)
                 ents[entry["key"]] = eid
-                self.rest_sensors.append(row)
 
     # -- template sensors -----------------------------------------------------------
     def _templates(self) -> None:
@@ -394,7 +421,7 @@ class Build:
         if self.token:
             resource["headers"] = {"Authorization": yamlout.Tag("secret", SECRET_NAME)}
         resource["sensor"] = self.rest_sensors
-        doc: dict = {"rest": [resource]}
+        doc: dict = {"rest": [resource]} if self.rest_sensors else {}
         if self.templates:
             doc["template"] = self.templates
         doc["command_line"] = self.command_line
@@ -561,6 +588,95 @@ def _coverage(b: Build, detail: bool = False) -> str:
     return prefix + body + "Core readings available: {{ ns.available }} of {{ ns.total }}{% if ns.missing %}. See **System** for missing readings.{% else %}.{% endif %}"
 
 
+def _reading_line(b: Build, label: str, entity: str | None, signed=False) -> str:
+    """Require both the source check and a usable HA state before showing a number."""
+    prefix = label + " · **"
+    if not entity:
+        return prefix + "unavailable**"
+    status = b.quality[entity]
+    sign = "{% if v | float(0) > 0 %}+{% endif %}" if signed else ""
+    return (prefix + "{% set q = states('" + status + "') %}{% set v = states('" + entity + "') %}"
+            "{% if q == 'fresh' and v | is_number %}" + sign +
+            "{{ v }} {{ state_attr('" + entity + "', 'unit_of_measurement') or '' }} · fresh"
+            "{% elif q in ['missing', 'stale', 'invalid'] %}{{ q }}{% else %}unavailable{% endif %}**")
+
+
+def _bank_lines(b: Build, bank: dict, detail=False) -> str:
+    fields = [("soc", "Charge"), ("voltage", "Voltage"), ("current", "Net current")]
+    if detail:
+        fields.extend([("power", "Net power"), ("time_left", "Reported time left"), ("temperature", "Battery temperature")])
+    return "  \n".join(_reading_line(b, label, bank.get(key), key in ("current", "power"))
+                       for key, label in fields)
+
+
+def _position_line(position: str | None) -> str:
+    location = ("{{ 'fresh' if is_state('" + position + "', 'fresh') else "
+                "('stale' if is_state('" + position + "', 'stale') else 'unavailable') }}"
+                if position else "unavailable")
+    return "Position · **" + location + "**"
+
+
+def _primary_bank(b: Build) -> str | None:
+    return next((bank["slug"] for bank in b.inv["batteries"] if bank["role"] == "house"),
+                next(iter(b.ent["battery"]), None))
+
+
+def _away(b: Build) -> dict:
+    ent = b.ent
+    lines = []
+    primary = _primary_bank(b)
+    if primary:
+        bank = ent["battery"][primary]
+        soc = bank["soc"]
+        label = primary.replace("_", " ").capitalize()
+        lines.append("{% if is_state('" + b.quality[soc] + "', 'fresh') and states('" + soc + "') | is_number %}" +
+                     _reading_line(b, label + " charge", soc) + "{% else %}" +
+                     _reading_line(b, label + " voltage", bank["voltage"]) + "{% endif %}")
+    lines.append(_position_line(ent["pos"]))
+    for key, label in (("speed_over_ground", "Speed over ground"), ("depth", "Depth")):
+        lines.append(_reading_line(b, label, ent["nav"].get(key)))
+    for slug, engine in ent["engine"].items():
+        lines.append(_reading_line(b, "Engine " + slug.replace("_", " ") + " RPM", engine["rpm"]))
+    for label in ("Cabin temperature", "Outside temperature"):
+        lines.append(_reading_line(b, label, b.watch.get(label)))
+    brief = [_heading("Captain’s Briefing", "mdi:clipboard-text-outline"),
+             _markdown("Latest local Signal K poll  \n" + "  \n".join(lines)),
+             _markdown("Check **System** for sensor gaps. Keep independent instruments and alarms available.")]
+    power = [_heading("Remote Watch", "mdi:eye-outline")]
+    ac = [_reading_line(b, label, eid) for label, eid in b.watch.items() if label.startswith("AC ")]
+    if ac:
+        power.append(_markdown("Shore power · **unconfirmed**. AC voltage alone cannot identify the supply.  \n" +
+                               "  \n".join(ac)))
+    else:
+        power.append(_markdown("Shore power · **unavailable**. No AC voltage reading was found during setup."))
+    if not ent["battery"]:
+        power.append(_markdown("No battery bank configured. Charge, voltage and load are unavailable."))
+    else:
+        power.append(_markdown("Net current uses the instrument sign. Check polarity before reading + as charge "
+                               "and − as discharge. See **Energy & comfort** for 24 h history."))
+    for bank in b.inv["batteries"]:
+        power.extend([_heading(bank["label"] + " battery", "mdi:car-battery"),
+                      _markdown(_bank_lines(b, ent["battery"][bank["slug"]]))])
+    return {"title": "Away", "path": "away", "icon": "mdi:eye-outline", "type": "sections", "max_columns": 2,
+            "sections": [{"type": "grid", "cards": cards} for cards in (brief, power)]}
+
+
+def _audit(b: Build) -> list:
+    cards = [_heading("Sensor audit", "mdi:clipboard-check-outline"),
+             _markdown("Fresh means within the source time limit at the last poll. Stale means too old. "
+                       "Missing means no value. Invalid data or timing needs checking. "
+                       "Unavailable means the reading cannot be verified. Tank readings and engine hours have no age check.")]
+    # Keep one compact card per instrument group, including on large inventories.
+    groups = [b.watch, b.ent["nav"], *b.ent["battery"].values(), *b.ent["engine"].values(), b.ent["tide"]]
+    cards.append(_markdown(_position_line(b.ent["pos"])))
+    for group in groups:
+        lines = [_reading_line(b, b.reg.ids[eid].removeprefix("VesselStack "), eid)
+                 for eid in group.values() if eid in b.quality]
+        if lines:
+            cards.append(_markdown("  \n".join(lines)))
+    return cards
+
+
 def build_dashboard(b: Build) -> dict:
     inv, ent = b.inv, b.ent
     views: list = []
@@ -571,8 +687,7 @@ def build_dashboard(b: Build) -> dict:
     for label, key in (("Speed over ground", "speed_over_ground"), ("Depth", "depth"), ("Heading", "heading")):
         if key in ent["nav"]:
             lines.append(f"{label}: **" + _value(ent["nav"][key]) + "**")
-    primary = next((s for s, bank in zip(ent["battery"], inv["batteries"]) if bank["role"] == "house"), None)
-    primary = primary or next(iter(ent["battery"]), None)
+    primary = _primary_bank(b)
     if primary:
         battery = ent["battery"][primary]
         battery_label = "Battery" if len(ent["battery"]) == 1 else f"Battery ({primary.replace('_', ' ')})"
@@ -649,23 +764,33 @@ def build_dashboard(b: Build) -> dict:
     sections = []
     for bank in inv["batteries"]:
         e = ent["battery"][bank["slug"]]
-        cards = [_heading(f"{bank['label']} battery", "mdi:car-battery")]
+        cards = [_heading(f"Battery Detective · {bank['label']}", "mdi:car-battery"),
+                 _markdown(_bank_lines(b, e, detail=True)),
+                 _markdown("Shunt presence is unknown. "
+                           "{% if not has_value('" + e["current"] + "') %}"
+                           "Load and charging direction are unavailable. Check your current sensor or shunt."
+                           "{% else %}Check polarity before reading + as charge and − as discharge. "
+                           "Net current cannot separate loads from charging sources.{% endif %} "
+                           "Voltage alone cannot tell you the charge level.")]
         if "soc" in e:
-            cards.append(_gauge(e["soc"], "Charge", 0, 100, {"red": 0, "yellow": 20, "green": 50}))
-        for key, nm in (("voltage", "Voltage"), ("current", "Current"), ("power", "Power"), ("time_left", "Time left")):
-            if key in e:
-                cards.append(_tile(e[key], nm))
-        charging = ent["tpl"].get(f"charging_{bank['slug']}")
-        if charging:
-            cards.append(_tile(charging, "Charging"))
-        history = [e[k] for k in ("soc", "voltage") if k in e]
+            cards.append(_gauge(e["soc"], "Charge", 0, 100, visibility=_visible(e["soc"])))
+        history = [(e[k], label) for k, label in (("voltage", "Voltage"), ("soc", "Charge"),
+                                                  ("current", "Net current"), ("power", "Net power"))
+                   if k in e and (not inv["probe"] or e[k] in b.observed_battery_readings)]
         if history:
-            cards.append({"type": "history-graph", "entities": [{"entity": h} for h in history], "hours_to_show": 24,
-                          "grid_options": {"columns": 12}})
+            cards.append(_markdown("**Last 24 h** · Home Assistant history may be incomplete. "
+                                   "A gap does not mean zero use."))
+            for eid, label in history:
+                cards.append({"type": "history-graph", "entities": [{"entity": eid, "name": label}],
+                              "hours_to_show": 24, "grid_options": {"columns": 12}})
+        else:
+            cards.append(_markdown("History unavailable. No voltage, charge, current or power found during setup."))
         sections.append({"type": "grid", "cards": cards})
     sections.append({"type": "grid", "cards": [_heading("Comfort", "mdi:home-thermometer"), _markdown(COMFORT_TEMPLATE)]})
     views.append({"title": "Energy & comfort", "path": "energy-comfort", "icon": "mdi:lightning-bolt", "type": "sections",
                   "max_columns": 3, "sections": sections})
+
+    views.append(_away(b))
 
     # System
     system = [_heading("Health", "mdi:heart-pulse"), _markdown(_coverage(b, detail=True)),
@@ -674,7 +799,7 @@ def build_dashboard(b: Build) -> dict:
                         "them, copy the dashboard to your own (see the README); regenerate with "
                         "`sudo vesselstackctl ha-setup apply`.")]
     views.append({"title": "System", "path": "system", "icon": "mdi:cog", "type": "sections", "max_columns": 3,
-                  "sections": [{"type": "grid", "cards": system}]})
+                  "sections": [{"type": "grid", "cards": system}, {"type": "grid", "cards": _audit(b)}]})
     return {"title": b.boat_name, "views": views}
 
 

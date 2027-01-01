@@ -271,6 +271,22 @@ def build(readings: dict, answers: dict | None, live: dict | None, profile: dict
     assign_slugs(inv["engines"])
     assign_slugs(inv["batteries"])
     assign_slugs(inv["tanks"], scope=lambda item: item["kind"])
+    # Reuse display catalog paths and time limits. An AC source may be an inverter.
+    inv["watch"] = []
+    if probe:
+        paths = sorted(_paths_of(live))
+        for entry in catalog.load_catalog()["entries"]:
+            if entry["key"] not in ("cabin_temp", "air_temp", "shore_voltage"):
+                continue
+            matches = []
+            for path in paths:
+                parts = catalog.match_path(entry["path"], path)
+                if parts is not None and all(SEGMENT.fullmatch(part) for part in parts):
+                    matches.append({"id": parts[0] if parts else entry["key"], "path": path})
+            assign_slugs(matches)
+            for row in matches:
+                inv["watch"].append(dict(row, key=entry["key"], quantity=entry["quantity"],
+                                         max_age=entry["stale_after_s"]))
     inv["pins"] = pins_from(found, inv, readings)
     singles = found["singles"]
     # without a probe the core navigation readings are generated (they show "unavailable" until data arrives)

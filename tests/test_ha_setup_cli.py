@@ -203,9 +203,9 @@ class PlanTests(Base):
 
     def test_plan_describes_dashboard_views(self):
         info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
-        self.assertEqual(info["dashboard"]["views"], ["Boat", "Underway", "Energy & comfort", "System"])
+        self.assertEqual(info["dashboard"]["views"], ["Boat", "Underway", "Energy & comfort", "Away", "System"])
         _, out, _ = self.run_tool("plan", "--block-plan", "add")
-        self.assertIn("Dashboard views: Boat, Underway, Energy & comfort, System", out)
+        self.assertIn("Dashboard views: Boat, Underway, Energy & comfort, Away, System", out)
 
 
 
@@ -650,6 +650,58 @@ class SyncSecretTests(Base):
 class StatusTests(Base):
     token = TOKEN
 
+    def install_revision_three(self):
+        # Fictional no-probe output from 780a3c2, with the test installation's saved answers.
+        self.apply()
+        path = self.root / "config/ha-setup.json"
+        previous = json.loads(path.read_text())
+        for rel in self.generated():
+            data = (ROOT / "tests/fixtures/ha-revision-3" / Path(rel).name).read_bytes()
+            (self.ha / rel).write_bytes(data)
+            previous["files"][rel] = hasetup.sha(data)
+        path.write_text(json.dumps(dict(previous, generator=3)))
+        return path, previous
+
+    def test_revision_three_edits_block_upgrade_before_writes(self):
+        self.install_revision_three()
+        for rel in self.generated():
+            target = self.ha / rel
+            original = target.read_bytes()
+            target.write_bytes(original + b"\n# Owner change\n")
+            for args in (("plan",), ("stage", "--yes"), ("stage", "--yes", "--force")):
+                with self.subTest(rel=rel, args=args):
+                    before = snapshot(self.base)
+                    code, _, err = self.run_tool(*args)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(rel, err)
+                    self.assertIn("restore the original", err)
+                    self.assertEqual(snapshot(self.base), before)
+            target.write_bytes(original)
+
+    def test_failed_revision_three_upgrade_restores_set_and_state(self):
+        self.install_revision_three()
+        before = world(self.base)
+        self.assertEqual(self.stage()[0], 0)
+        self.assertIn("source_status", (self.ha / render.TEMPLATE_FILE).read_text())
+        self.assertEqual(self.run_tool("rollback")[0], 0)
+        self.assertEqual(world(self.base), before)
+
+    def test_revision_three_upgrade_keeps_owner_dashboard_and_answers(self):
+        owner = self.ha / "personal.yaml"
+        owner.write_text("views: []\n")
+        path, previous = self.install_revision_three()
+        self.assertIn("older tool revision", self.run_tool("status")[1])
+        self.apply()
+        current = json.loads(path.read_text())
+        self.assertEqual(current["generator"], render.GENERATOR_REVISION)
+        self.assertEqual(current["answers"], previous["answers"])
+        for rel in self.generated():
+            digest = hasetup.sha((self.ha / rel).read_bytes())
+            self.assertNotEqual(digest, previous["files"][rel])
+            self.assertEqual(digest, current["files"][rel])
+        self.assertEqual(owner.read_text(), "views: []\n")
+        self.assertIn("Battery Detective", (self.ha / render.DASHBOARD_FILE).read_text())
+
     def warnings(self, **env):
         code, out, err = self.run_tool("check", env=env)
         self.assertEqual(code, 0)
@@ -778,8 +830,9 @@ class ControllerTests(unittest.TestCase):
 
     # --- apply -------------------------------------------------------------------------------
     def test_apply_adds_the_block_generates_files_checks_and_restarts(self):
-        proc = self.sh("ha_setup_apply --yes")
+        proc = self.sh("ha_setup_command apply --yes")
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Battery Detective", (self.ha / render.DASHBOARD_FILE).read_text())
         self.assertEqual(self.config.read_text(), USER_CONFIG + PKG_BLOCK)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
         for rel in (render.PACKAGE_FILE, render.DASHBOARD_FILE, render.TEMPLATE_FILE):
@@ -883,6 +936,24 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(text.startswith("before: 1\n") and "after: 2\n" in text)
         self.assertNotIn("somewhere/else", text)
         self.assertEqual(text.count("BEGIN VESSELSTACK MANAGED packages"), 1)
+
+    def test_controller_entry_point_previews_away_without_writing(self):
+        # Simulate the installed controller’s root check only inside the fixture PATH.
+        identity = self.base / "bin/id"
+        identity.write_text("#!/bin/sh\necho 0\n")
+        identity.chmod(0o755)
+        settings = self.vroot / "config/vesselstack.env"
+        settings.write_text(f'VESSELSTACK_ROOT="{self.vroot}"\nVESSELSTACK_DATA="{self.data}"\n'
+                            f'SIGNALK_URL="{self.signalk.url}"\nBOAT_UNITS=metric\n')
+        before = self.world()
+        proc = subprocess.run([BASH, str(ROOT / "scripts/vesselstackctl"), "ha-setup", "plan", "--json"],
+                              env=dict(self.env, VESSELSTACK_SYSTEM_ROOT=str(self.sysroot),
+                                       VESSELSTACK_ROOT=str(self.vroot), VESSELSTACK_ENV=str(settings)),
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["dashboard"]["views"],
+                         ["Boat", "Underway", "Energy & comfort", "Away", "System"])
+        self.assertEqual(self.world(), before)
 
     def test_plan_and_status_write_nothing(self):
         for applied in (False, True):
