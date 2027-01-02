@@ -2860,6 +2860,10 @@ install -m 0644 -o root -g root "$SCRIPT_DIR/scripts/lib/remediate.sh" "$LIBEXEC
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/record-backup-result" "$LIBEXEC_DIR/record-backup-result"
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/restore_journal.py" "$LIBEXEC_DIR/restore_journal.py"
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/vesselstack-alerts.py" "$LIBEXEC_DIR/vesselstack-alerts.py"
+# vesselstack-socketcan.service brings the CAN interface up through this helper, which never takes an up interface
+# down. It is outside the application folder because the unit starts before a boot-time restore puts that folder back.
+# Installed before configure-hardware.sh renders the unit (it refuses to render without it).
+install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/socketcan-link.py" "$LIBEXEC_DIR/socketcan-link.py"
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-firewall.service.in" \
     > "$SYSTEMD_DIR/vesselstack-firewall.service"
@@ -3608,9 +3612,29 @@ if [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then
     fi
 fi
 
+# configure-hardware.sh exits 3 when SocketCAN needs the owner (the interface is up at other settings or they cannot be
+# read, the adapter is missing, the unit did not start). It then left the interface as it is, and the installation
+# goes on: the rest of the boat starts, and socketcan_install_warning says so at the end. Any other failure (a setting
+# that cannot be right) stops the installation as before.
+socketcan_attention=0
+configure_hardware_step() {
+    local rc=0
+    "$SCRIPT_DIR/scripts/configure-hardware.sh" "$1" || rc=$?
+    case "$rc" in
+        0) ;;
+        3) socketcan_attention=1 ;;
+        *) return "$rc" ;;
+    esac
+}
+# No rollback or restore advice: an older release would take a live CAN interface down and up again.
+socketcan_install_warning() {
+    [ "$socketcan_attention" -eq 1 ] || return 0
+    echo "WARNING: SocketCAN needs attention (see the SocketCAN warning above). Everything else was installed and started, and the CAN interface was not taken down or up. Check: sudo vesselstackctl status" >&2
+}
+
 influx_failed=0
 if [ "$START" -eq 1 ]; then
-    "$SCRIPT_DIR/scripts/configure-hardware.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
+    configure_hardware_step "$VESSELSTACK_ROOT/config/vesselstack.env"
     if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
         systemctl enable vesselstack-firewall.service
         # Applies the rules at boot before the network and Docker start; the unit above applies them again after Docker.
@@ -4104,6 +4128,7 @@ if [ "$START" -eq 1 ]; then
     fi
 fi
 
+socketcan_install_warning
 if [ "$influx_failed" -ne 0 ]; then
     echo "ERROR: InfluxDB did not start or could not be set up, so history is not being recorded. Everything that does not need it was started, and the installation is not finished. Check: sudo vesselstackctl logs containers, then run the same install command again." >&2
     exit 1

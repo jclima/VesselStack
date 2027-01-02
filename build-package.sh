@@ -81,6 +81,7 @@ for required_runtime in \
     ha-setup/custom_components/vesselstack_boat_chat/__init__.py ha-setup/custom_components/vesselstack_boat_chat/manifest.json ha-setup/custom_components/vesselstack_boat_chat/panel.js \
     systemd/vesselstack-backup.service.in systemd/vesselstack-backup.timer.in systemd/vesselstack-firewall-early.service.in \
     scripts/vesselstack-alerts.py systemd/vesselstack-alerts.service.in systemd/vesselstack-alerts.timer.in \
+    scripts/socketcan-link.py systemd/vesselstack-socketcan.service.in \
     systemd/vesselstack-signalk-token.service.in systemd/vesselstack-signalk-token.timer.in \
     scripts/verify-release.sh ha-setup/hasetup.py ha-setup/hasetup_render.py ha-setup/inventory.py ha-setup/yamlout.py \
     ha-setup/readings.json ha-setup/signalk.jinja ha-setup/hainflux.py scripts/provision-ha-integrations.py; do

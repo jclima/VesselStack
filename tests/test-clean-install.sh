@@ -388,6 +388,8 @@ grep -qx 'OnBootSec=2min' "$ALERTS_TIMER"
 grep -qx 'OnUnitInactiveSec=60s' "$ALERTS_TIMER"
 if grep -q '@[A-Z_]*@' "$ALERTS_UNIT" "$ALERTS_TIMER"; then echo "Unrendered placeholder in the alerts units" >&2; exit 1; fi
 test "$(stat -c '%u:%a' "$SYSTEM_ROOT/usr/local/libexec/vesselstack/vesselstack-alerts.py")" = "0:755"
+# The SocketCAN unit starts through this helper; it is installed whether or not SocketCAN is enabled.
+test "$(stat -c '%u:%a' "$SYSTEM_ROOT/usr/local/libexec/vesselstack/socketcan-link.py")" = "0:755"
 test -d "$DATA_ROOT/alerts"
 grep -qx 'ALERTS_ENABLE=false' "$APP_ROOT/config/boat-chat.env"
 # SIGNALK_READ_TOKEN is empty by default: boat-chat.env carries no line for it.

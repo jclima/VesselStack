@@ -1137,8 +1137,14 @@ wait_ha_history_ready() {
 
 # A failing InfluxDB does not keep the rest of the boat dark: everything that does not need it is still
 # started, and the start then fails, so the pending restart record stays and callers treat it as a failure.
+# The last word of a start in which configure-hardware.sh returned 3. It gives no rollback or restore advice: going
+# back to an older release would take a live CAN interface down and up again.
+socketcan_attention_warning() {
+    echo "WARNING: SocketCAN needs attention (see the SocketCAN warning above). Everything else was started. VesselStack did not take ${SOCKETCAN_INTERFACE:-the CAN interface} down or up, so whatever is running on it keeps running as it is. Check: sudo vesselstackctl status" >&2
+}
+
 start_stack() {
-    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts" influx_failed=0
+    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts" influx_failed=0 can_rc=0
     require_valid_component_versions || return 1
     agent_write_pause || return 1  # "up" may recreate Home Assistant
     ha_influx_stop_and_guard
@@ -1153,7 +1159,10 @@ start_stack() {
             echo "Missing bundled hardware configurator: $installer_scripts/configure-hardware.sh" >&2
             return 1
         }
-        "$installer_scripts/configure-hardware.sh" "$ENV_FILE"
+        # Exit status 3: SocketCAN needs the owner (see configure-hardware.sh), and the interface was left as it is.
+        # Everything else still starts; a setting that cannot be right (1) ends the start as before.
+        "$installer_scripts/configure-hardware.sh" "$ENV_FILE" || can_rc=$?
+        case "$can_rc" in 0|3) ;; *) return "$can_rc" ;; esac
     fi
     if [ "${VESSELSTACK_FIREWALL_ENABLE:-false}" = true ]; then
         systemctl enable --now vesselstack-firewall.service
@@ -1272,6 +1281,7 @@ start_stack() {
     if [ -d "$VESSELSTACK_DATA/apps" ] && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then
         vs_addon_group start || return 1
     fi
+    [ "$can_rc" -ne 3 ] || socketcan_attention_warning
     if [ "$influx_failed" -ne 0 ]; then
         echo "ERROR: InfluxDB did not start or could not be set up, so history is not being recorded. Everything that does not need it was started. Check: sudo vesselstackctl logs containers, then run: sudo vesselstackctl start" >&2
         return 1
@@ -1634,9 +1644,19 @@ stop_stack() {
         stop_unit_if_present vesselstack-signalk.service || return 1
     fi
     "${COMPOSE[@]}" down || return 1
-    if [ "${SOCKETCAN_ENABLE:-false}" = true ]; then
+    # With SIGNALK_MODE=existing the interface belongs to a Signal K server VesselStack does not run, and it keeps
+    # reading it while VesselStack stops: stopping the unit would take the interface down under that server (some
+    # never read it again). stop, restart, every backup (and so every update) and restore come through here.
+    if [ "${SOCKETCAN_ENABLE:-false}" = true ] && [ "${SIGNALK_MODE:-existing}" != existing ]; then
         stop_unit_if_present vesselstack-socketcan.service || return 1
     fi
+}
+
+# After an explicit `stop`: says that the CAN interface was left up for the external Signal K server, and how the
+# owner can take it down. Silent in the managed modes (their stop takes it down) and with SocketCAN off.
+socketcan_left_up_note() {
+    [ "${SOCKETCAN_ENABLE:-false}" = true ] && [ "${SIGNALK_MODE:-existing}" = existing ] || return 0
+    echo "NOTE the CAN interface ${SOCKETCAN_INTERFACE:-can0} was left up for the Signal K server that reads it (SIGNALK_MODE=existing). To take it down as well: sudo systemctl stop vesselstack-socketcan.service && sudo ip link set ${SOCKETCAN_INTERFACE:-can0} down" >&2
 }
 
 # ---- durable "bring the stack back" record ---------------------------------------------------------
@@ -1787,6 +1807,22 @@ resume_record_read() {
     return 0
 }
 
+# Starts vesselstack-socketcan.service for start_recorded_stack. A unit that does not start is a warning and not a
+# failure of the restart: it either retries by itself (Restart=on-failure) or it stopped for the owner (exit status 3,
+# the interface is up at other settings) and starting it again would change nothing. The unit never takes the
+# interface down to start it; vesselstackctl status keeps showing it.
+socketcan_start_recorded() {
+    local unit=vesselstack-socketcan.service status
+    systemctl start "$unit" && return 0
+    status=$(systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null || true)
+    if [ "$status" = 3 ]; then
+        echo "WARNING SocketCAN: $unit did not start: ${SOCKETCAN_INTERFACE:-the interface} is up at other settings than these, or they cannot be read. It was left as it is. Everything else is started. See: sudo vesselstackctl status, journalctl -u $unit" >&2
+    else
+        echo "WARNING SocketCAN: $unit did not start (exit status ${status:-unknown}); it retries every 15 s. Everything else is started. See: journalctl -u $unit" >&2
+    fi
+    return 0
+}
+
 # Starts the given compose services (comma list) and units (comma list) in the order cleanup_backup uses.
 # Keeps going after a failure and returns non-zero when anything failed to start.
 start_recorded_stack() {
@@ -1798,7 +1834,7 @@ start_recorded_stack() {
     done
     for unit in ${ordered_units[@]+"${ordered_units[@]}"}; do
         [ "$unit" = vesselstack-socketcan.service ] || continue
-        systemctl start "$unit" || failed=1
+        socketcan_start_recorded
     done
     ha_influx_stop_and_guard
     if [ "${#services[@]}" -gt 0 ]; then "${COMPOSE[@]}" up -d "${services[@]}" || failed=1; fi
@@ -2146,6 +2182,52 @@ status_unit() {
     fi
 }
 
+# The SocketCAN line of status. An active unit only says that its start ran once (it is a oneshot), so the interface is
+# also compared with the settings, read-only (socketcan-link.py check never sets the link): an interface up at
+# another bitrate, one that was taken down by hand, or one that cannot be read is "attention", never healthy.
+# Whether the Signal K server receives NMEA 2000 is not checked here.
+socketcan_helper_args() {
+    SOCKETCAN_HELPER_ARGS=()
+    case "${SOCKETCAN_INTERFACE:-}" in
+        vcan*) ;;
+        *) SOCKETCAN_HELPER_ARGS=(--bitrate "${SOCKETCAN_BITRATE:-}" --restart-ms 100) ;;
+    esac
+}
+
+status_socketcan() {
+    local unit=vesselstack-socketcan.service helper="$LIBEXEC_DIR/socketcan-link.py" out rc=0 status
+    local iface=${SOCKETCAN_INTERFACE:-}
+    if [ "${SOCKETCAN_ENABLE:-false}" != true ]; then
+        printf '%-20s %s\n' SocketCAN disabled
+        return 0
+    fi
+    if ! systemctl is-active --quiet "$unit"; then
+        status=$(systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null || true)
+        if [ "$status" = 3 ]; then
+            printf '%-20s %s\n' SocketCAN "unhealthy (needs the owner; not retried)"
+            echo "WARN $unit stopped without a retry: $iface is up at other settings than these, or they cannot be read. VesselStack did not take it down. See: journalctl -u $unit" >&2
+        else
+            printf '%-20s %s\n' SocketCAN unhealthy
+        fi
+        return 1
+    fi
+    socketcan_helper_args
+    if [ ! -r "$helper" ]; then
+        printf '%-20s %s\n' SocketCAN "attention (cannot compare $iface with the settings)"
+        echo "WARN Missing $helper; rerun the installer." >&2
+        return 1
+    fi
+    out=$(python3 -I "$helper" check "$iface" ${SOCKETCAN_HELPER_ARGS[@]+"${SOCKETCAN_HELPER_ARGS[@]}"} 2>&1) || rc=$?
+    case "$rc" in
+        0) printf '%-20s %s\n' SocketCAN healthy; return 0 ;;
+        3) printf '%-20s %s\n' SocketCAN "attention ($iface is not at the configured settings)" ;;
+        4) printf '%-20s %s\n' SocketCAN "attention ($iface is down)" ;;
+        *) printf '%-20s %s\n' SocketCAN "attention (cannot read $iface)" ;;
+    esac
+    printf 'WARN %s\n' "$out" >&2
+    return 1
+}
+
 # True when the service a timer starts has failed: ActiveState=failed or a last Result other than
 # success. A service that is activating (running, or waiting to retry under Restart=on-failure, when
 # Result still holds the failed attempt) is not failed yet. Sets TIMER_SERVICE_STATE for the message.
@@ -2476,8 +2558,7 @@ status_stack() {
         "${DISPLAYS_ENABLE:-false}" || failed=1
     status_unit 'Native SignalK' vesselstack-signalk.service \
         "$([ "${SIGNALK_MODE:-existing}" = native ] && echo true || echo false)" || failed=1
-    status_unit 'SocketCAN' vesselstack-socketcan.service \
-        "${SOCKETCAN_ENABLE:-false}" || failed=1
+    status_socketcan || failed=1
     status_unit 'Alerts' vesselstack-alerts.timer \
         "${ALERTS_ENABLE:-false}" || failed=1
     status_unit 'Control Panel' vesselstack-control-panel.service || failed=1
@@ -7233,7 +7314,8 @@ restore_helper_map() {
         lib/env-load.sh "$LIBEXEC_DIR/env-load.sh" 0644 \
         ../common/env_file.py "$LIBEXEC_DIR/env_file.py" 0644 \
         lib/restore_journal.py "$LIBEXEC_DIR/restore_journal.py" 0755 \
-        vesselstack-alerts.py "$LIBEXEC_DIR/vesselstack-alerts.py" 0755
+        vesselstack-alerts.py "$LIBEXEC_DIR/vesselstack-alerts.py" 0755 \
+        socketcan-link.py "$LIBEXEC_DIR/socketcan-link.py" 0755
 }
 
 restore_external_candidates() {
@@ -7261,9 +7343,13 @@ restore_external_candidates() {
     for p in "$SYSTEMD_DIR"/*.wants/vesselstack-*; do
         if [ -L "$p" ]; then printf '%s\n' "$p"; fi
     done
+    # The drop-in configure-hardware.sh writes with SIGNALK_MODE=existing (present or absent): a rollback puts it
+    # back as it was. Backups do not contain it, so a restore neither publishes nor removes it.
+    printf '%s\n' "$SYSTEMD_DIR/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf"
     for p in "$SBIN_DIR/vesselstackctl" "$SBIN_DIR/vesselstack-firewall" "$SBIN_DIR/vesselstack-update" \
         "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" \
         "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/restore_journal.py" \
+        "$LIBEXEC_DIR/socketcan-link.py" \
         "$SYSTEM_ROOT/etc/vesselstack/update.env" "$AGENT_STORE"; do
         printf '%s\n' "$p"
     done
@@ -7547,6 +7633,10 @@ restore_sync_system_files() {
             env-load.sh|env_file.py)
                 restore_journal_has_path "$journal" "$target" && [ "$loader_pair" -eq 1 ] || continue ;;
             restore_journal.py)
+                restore_journal_has_path "$journal" "$target" && [ -e "$scripts/$source" ] || continue ;;
+            # Not in the inventory of a journal from 0.22.1 or older. A release without it (0.22.1 or older) keeps
+            # the installed copy: a unit file left in place (an archive without unit files) may still start with it.
+            socketcan-link.py)
                 restore_journal_has_path "$journal" "$target" && [ -e "$scripts/$source" ] || continue ;;
         esac
         restore_journal_has_path "$journal" "$target" || return 1
@@ -10710,6 +10800,19 @@ uninstall_disable() {
     [ "${#units[@]}" -gt 0 ] || return 0
     systemctl disable ${now:+"$now"} "${units[@]}" || true
 }
+# The SocketCAN unit. With SIGNALK_MODE=existing a Signal K server that VesselStack does not run reads the interface:
+# the unit is disabled (VesselStack no longer brings it up at boot) but not stopped, so the interface stays up until
+# the owner takes it down or the computer restarts. The managed modes stop it, as before. Best effort.
+uninstall_socketcan() {
+    local unit=vesselstack-socketcan.service
+    if [ "${SIGNALK_MODE:-existing}" != existing ]; then
+        uninstall_disable --now "$unit"
+        return 0
+    fi
+    [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ] || return 0
+    uninstall_disable "$unit"
+    echo "NOTE the CAN interface ${SOCKETCAN_INTERFACE:-can0} was left up for the Signal K server that reads it (SIGNALK_MODE=existing). VesselStack no longer brings it up at boot: set it up another way before the next restart, or take it down now with: sudo ip link set ${SOCKETCAN_INTERFACE:-can0} down" >&2
+}
 uninstall_stack() {
     local purge=0 confirmed=0 argument kept
     for argument in "$@"; do
@@ -10765,7 +10868,7 @@ uninstall_stack() {
     uninstall_disable --now vesselstack-signalk.service
     uninstall_disable --now vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
     rm -f -- "$SYSTEMD_DIR/vesselstack-bluetooth@0.service" "$SYSTEMD_DIR/vesselstack-bluetooth@1000.service"
-    uninstall_disable --now vesselstack-socketcan.service
+    uninstall_socketcan
     if [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
         VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$ROOT/installer/scripts/secure-signalk.sh" "$ROOT" "${SIGNALK_MODE:-existing}" off || return 1
     fi
@@ -10801,8 +10904,11 @@ uninstall_stack() {
         "$SYSTEMD_DIR/vesselstack-control-panel.service" "$SBIN_DIR/vesselstackctl"
     rm -f -- "$SYSTEMD_DIR/vesselstack-firewall.service" "$SYSTEMD_DIR/vesselstack-firewall-early.service" "$SYSTEMD_DIR/vesselstack-homepage-refresh.service" "$SYSTEMD_DIR/vesselstack-resume.service" "$SBIN_DIR/vesselstack-firewall" \
         "$SBIN_DIR/vesselstack-update" "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" "$LIBEXEC_DIR/restore_journal.py" \
-        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py"
+        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/socketcan-link.py"
     rmdir -- "$LIBEXEC_DIR" 2>/dev/null || true
+    # The drop-in configure-hardware.sh writes with SIGNALK_MODE=existing (the unit was disabled without a stop).
+    rm -f -- "$SYSTEMD_DIR/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf"
+    rmdir -- "$SYSTEMD_DIR/vesselstack-socketcan.service.d" 2>/dev/null || true
     # Recovery at boot: its unit is not a vesselstack-* unit on purpose, so it is removed by name.
     uninstall_disable boot-vesselstack-restore.service
     rm -f -- "$SYSTEMD_DIR/boot-vesselstack-restore.service" "$SYSTEM_ROOT/etc/vesselstack-recovery.conf"
@@ -11304,7 +11410,7 @@ case "$command" in
     owner-data) owner_data_command "$@" ;;
     start) [ $# -eq 0 ] || { usage; exit 2; }; start_stack
         resume_record_clear || echo "WARNING: could not remove the pending restart record $RESUME_FILE" >&2 ;;
-    stop) [ $# -eq 0 ] || { usage; exit 2; }; resume_record_clear_before_stop || exit 1; stop_stack ;;
+    stop) [ $# -eq 0 ] || { usage; exit 2; }; resume_record_clear_before_stop || exit 1; stop_stack; socketcan_left_up_note ;;
     restart) [ $# -eq 0 ] || { usage; exit 2; }; require_valid_component_versions || exit 1
         resume_record_begin restart full || exit 1
         stop_stack; start_stack

@@ -20,7 +20,8 @@ NOT_AFTER_BOOT_RECOVERY = {
     # Before=network-pre.target docker.service, and the boot recovery is After=docker.service: a cycle. It runs
     # (and finishes) before docker.service, so before the boot recovery starts, and never overlaps a swap.
     "vesselstack-firewall-early.service.in",
-    # Before=docker.service (same cycle); it only runs ip/modprobe and reads nothing under /opt/vesselstack.
+    # Before=docker.service (same cycle); it only runs ip/modprobe and the link helper in /usr/local/libexec/vesselstack,
+    # and reads nothing under /opt/vesselstack.
     "vesselstack-socketcan.service.in",
     # The filtered BlueZ proxy must be ready before Docker creates containers that mount its socket.
     "vesselstack-bluetooth.service.in",

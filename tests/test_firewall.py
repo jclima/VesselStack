@@ -358,7 +358,7 @@ class FirewallUnitTests(unittest.TestCase):
         self.assertIn("systemctl restart vesselstack-firewall.service", enabled)
         # The off switch runs on every install, outside (before) the --start block.
         off = text.index('\nif [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then\n')
-        start_block = text.index('\nif [ "$START" -eq 1 ]; then\n    "$SCRIPT_DIR/scripts/configure-hardware.sh"')
+        start_block = text.index('\nif [ "$START" -eq 1 ]; then\n    configure_hardware_step ')
         self.assertLess(off, start_block)
         disabled = text[off:].split("\nfi\n", 1)[0]
         self.assertNotIn("enable vesselstack-firewall-early", disabled)

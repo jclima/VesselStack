@@ -54,7 +54,7 @@ class RestoreHelperListTests(unittest.TestCase):
 class RestoreHelperSyncTests(unittest.TestCase):
     """restore_sync_system_files for the settings loader, its parser and the journal helper."""
 
-    def run_sync(self, release, snapshot=LOADERS):
+    def run_sync(self, release, snapshot=LOADERS, names=LOADERS):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         base = Path(td.name).resolve()
@@ -62,10 +62,10 @@ class RestoreHelperSyncTests(unittest.TestCase):
         for folder in (libexec, journal, root / "installer/scripts/lib", root / "installer/common", stage,
                        base / "systemd", base / "sbin"):
             folder.mkdir(parents=True)
-        for name in LOADERS:
+        for name in names:
             (libexec / name).write_text("installed " + name)
         where = {"env-load.sh": root / "installer/scripts/lib", "env_file.py": root / "installer/common",
-                 "restore_journal.py": root / "installer/scripts/lib"}
+                 "restore_journal.py": root / "installer/scripts/lib", "socketcan-link.py": root / "installer/scripts"}
         for name in release:
             (where[name] / name).write_text("release " + name)
         # The inventory also holds the helpers that 0.19.0 already snapshotted.
@@ -81,7 +81,7 @@ class RestoreHelperSyncTests(unittest.TestCase):
                   + f'restore_sync_system_files "{journal}" "{stage}" "{root}"\n')
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return {n: (libexec / n).read_text().split()[0] if (libexec / n).exists() else None for n in LOADERS}
+        return {n: (libexec / n).read_text().split()[0] if (libexec / n).exists() else None for n in names}
 
     def test_release_with_the_files_replaces_them(self):
         self.assertEqual(self.run_sync(LOADERS), dict.fromkeys(LOADERS, "release"))
@@ -95,6 +95,15 @@ class RestoreHelperSyncTests(unittest.TestCase):
 
     def test_journal_from_0_19_0_does_not_touch_files_it_has_no_copy_of(self):
         self.assertEqual(self.run_sync(LOADERS, snapshot=()), dict.fromkeys(LOADERS, "installed"))
+
+    def test_socketcan_link_helper_is_replaced_by_a_release_that_has_it_and_kept_otherwise(self):
+        # The SocketCAN unit starts through it. An older release (0.22.1 or earlier) has none, and a unit file that
+        # a restore leaves in place may still name it, so it is never removed by a restore.
+        link = ("socketcan-link.py",)
+        self.assertEqual(self.run_sync(link, snapshot=link, names=link), {"socketcan-link.py": "release"})
+        self.assertEqual(self.run_sync((), snapshot=link, names=link), {"socketcan-link.py": "installed"})
+        # A journal from 0.22.1 or older has no copy of it: it is left alone.
+        self.assertEqual(self.run_sync(link, snapshot=(), names=link), {"socketcan-link.py": "installed"})
 
 
 if __name__ == "__main__":

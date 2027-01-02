@@ -201,6 +201,30 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### Not released yet
+
+- **NMEA 2000 with your own Signal K server.**
+  [Unreleased](CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update),
+  not in 0.22.1. With `SIGNALK_MODE=existing` and `SOCKETCAN_ENABLE=true`, `stop`, `restart`, backups, updates and
+  restore no longer take the CAN interface down, so your Signal K server keeps its NMEA 2000 data. A systemd
+  drop-in keeps that true when a restored 0.22.1 backup or a restore rollback puts the older unit back. In every
+  mode the unit leaves an interface that is already up at `SOCKETCAN_BITRATE` as it is. An up interface at
+  another bit rate, or one that cannot be read, is left as it is: `start`, backups and `install.sh --start`
+  start everything else and end with a `WARNING`, and `vesselstackctl status` shows SocketCAN as `attention`.
+  Docker and native Signal K still stop the interface with the stack.
+- **Operational impact.** The update from 0.22.1 or older still takes the interface down and up once, because
+  the older release runs that update's backup. This is a known limitation. Check your Signal K server's NMEA 2000
+  data after it while instruments are on, and restart the server yourself if the data stopped. A changed
+  `SOCKETCAN_BITRATE` applies only when the interface comes up from down (at boot, or after you take it down).
+  Turning SocketCAN off, uninstalling, or leaving existing mode and turning SocketCAN off together leaves the
+  interface up until you take it down or restart. The installer adds
+  `/usr/local/libexec/vesselstack/socketcan-link.py`.
+- **Verify and rollback.** `sudo vesselstackctl status`, `systemctl status vesselstack-socketcan` and
+  `ip -details link show can0` after `sudo vesselstackctl restart`. Automated checks use a synthetic `ip` and
+  `systemctl` only. Not yet tried on a Raspberry Pi with a CAN adapter or on a boat. To roll back, restore the
+  pre-update backup. The drop-in stays and keeps the interface up under the older release until you remove it.
+  [Details](CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update).
+
 ### 0.22.1
 
 A privacy fix for Boat Chat. **Update if you use an online AI service, or a model

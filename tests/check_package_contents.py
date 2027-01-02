@@ -12,6 +12,7 @@ from pathlib import Path
 PROGRAMS = ("boat-chat/app.py", "boat-chat/telegram_bot.py", "boat-chat/telemetry_indexer.py",
             "control-panel/app.py", "agent-write/server.py", "agent-write/aw_admin.py",
             "scripts/vesselstack-alerts.py", "scripts/deploy-chat.py", "scripts/provision-ha-integrations.py",
+            "scripts/socketcan-link.py",
             "displays/displayctl.py", "ha-setup/hasetup.py", "wizard/app.py", "vesselstack-wizard.py")
 MODULE_DIRS = ("common", "boat-chat", "control-panel", "agent-write", "displays", "ha-setup")
 # Not part of a release: the owner's own settings and the offline bundle prepared beside it.

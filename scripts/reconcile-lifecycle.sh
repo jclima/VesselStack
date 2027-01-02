@@ -98,7 +98,21 @@ if [ "${AIS_ENABLE:-false}" != true ]; then
     stop_compose_service ais-catcher || exit 1
 fi
 if [ "${SOCKETCAN_ENABLE:-false}" != true ]; then
-    stop_unit vesselstack-socketcan.service || exit 1
-    disable_unit vesselstack-socketcan.service || exit 1
+    # The drop-in configure-hardware.sh writes with SIGNALK_MODE=existing: the unit was last set up for a Signal K
+    # server VesselStack does not run, also when this same change switches to a managed mode.
+    keep_link_dropin="$SYSTEMD_DIR/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf"
+    if [ "$mode" = existing ] || [ -e "$keep_link_dropin" ]; then
+        # That server may be reading the interface: stopping the unit would run its ExecStop (ip link set ... down
+        # on releases up to 0.22.1) under it. Disabled only: it is not brought up at boot any more, and the owner
+        # decides when the interface goes down.
+        disable_unit vesselstack-socketcan.service || exit 1
+        unit_present vesselstack-socketcan.service; present=$?
+        if [ "$present" -eq 0 ] && systemctl is-active --quiet vesselstack-socketcan.service 2>/dev/null; then
+            echo "NOTE SocketCAN is off: VesselStack no longer brings ${SOCKETCAN_INTERFACE:-can0} up at boot, and it was left up: it was set up for a Signal K server that VesselStack does not run (SIGNALK_MODE=existing), which may still read it. Once nothing reads it, take it down with: sudo systemctl stop vesselstack-socketcan.service && sudo ip link set ${SOCKETCAN_INTERFACE:-can0} down" >&2
+        fi
+    else
+        stop_unit vesselstack-socketcan.service || exit 1
+        disable_unit vesselstack-socketcan.service || exit 1
+    fi
 fi
 exit 0

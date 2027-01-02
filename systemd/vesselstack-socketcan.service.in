@@ -9,17 +9,20 @@ RemainAfterExit=yes
 # Retry a late or replugged adapter. Restart= on a oneshot needs systemd 244 or newer (Debian 11 has 247, Debian 12 has 252).
 Restart=on-failure
 RestartSec=15
+# Exit 3: the interface is up at other settings (or they cannot be read). Only the owner can decide to take a
+# live bus down, so retrying every 15 s would change nothing.
+RestartPreventExitStatus=3
 # Rendered by scripts/configure-hardware.sh. Physical can* interfaces get the
 # bitrate and restart-ms below; virtual vcan* interfaces (home-lab replay) accept
 # neither, so they are only created (opt-in) and brought up.
-# The interface is taken down first (the leading "-" tolerates one that is absent
-# or already down) because the kernel refuses to set the bitrate on an interface
-# that is already up ("Device or resource busy"), which would fail every restart.
+# The helper never takes the interface down to start it: an interface that is already up at the requested
+# settings is left as it is, so a program reading it (such as a Signal K server VesselStack does not run) keeps
+# its connection. A down interface is configured and brought up. The helper lives outside the application folder:
+# this unit starts before a boot-time restore has put that folder back.
 ExecStartPre=@CAN_PRE_MODPROBE@
 ExecStartPre=@CAN_PRE_CREATE@
-ExecStartPre=-/usr/sbin/ip link set @CAN_INTERFACE@ down
-ExecStart=/usr/sbin/ip link set @CAN_INTERFACE@ up@CAN_LINK_ARGS@
-ExecStop=/usr/sbin/ip link set @CAN_INTERFACE@ down
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/vesselstack/socketcan-link.py up @CAN_INTERFACE@@CAN_HELPER_ARGS@
+@CAN_EXEC_STOP@
 
 [Install]
 WantedBy=multi-user.target

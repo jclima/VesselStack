@@ -134,9 +134,17 @@ VesselStack does **not** edit boot firmware. Add the HAT vendor's overlay to
 `/boot/firmware/config.txt` yourself (see [INSTALLATION.md](INSTALLATION.md)
 section 4) and reboot; if `can0` is absent, stop. Physical `can*` interfaces get
 `type can bitrate 250000 restart-ms 100` (`SOCKETCAN_BITRATE`) and are never
-auto-created. If the interface is already up when the unit starts, the unit
-takes it down first (the kernel refuses to set the bitrate on an interface that
-is up) and then brings it up again, so CAN traffic pauses for a moment.
+auto-created. The unit never takes an interface that is already up down: at the
+configured bitrate it is left as it is, so a Signal K server reading it keeps
+its connection. At another bitrate, or one that cannot be read, the unit fails
+without retrying and says what to run once nothing needs the bus. Everything
+else still starts, and `sudo vesselstackctl status` shows SocketCAN as
+`attention`. A new `SOCKETCAN_BITRATE` is applied only when the interface comes
+up from down. With `SIGNALK_MODE=existing`, `vesselstackctl stop`, `restart`,
+backups, updates and uninstall leave the interface up. The first update from
+0.22.1 or older still takes it down and up once: check your Signal K server's
+NMEA 2000 data afterwards, with the instruments on. See the
+[changelog](../CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update).
 
 ## 1. Release signing with an SSH signing key
 

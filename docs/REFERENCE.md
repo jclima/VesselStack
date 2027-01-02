@@ -1629,6 +1629,44 @@ TCP feed on port `5011`. Add a Signal K NMEA 0183 TCP client connection to
 interface and installs a 250-kbit/s-by-default systemd unit; the matching
 Signal K NMEA 2000 connection is added for you (below).
 
+The unit (`vesselstack-socketcan.service`) starts through
+`/usr/local/libexec/vesselstack/socketcan-link.py` and never takes an interface
+that is already up down:
+
+- Already up at `SOCKETCAN_BITRATE`: left as it is.
+- Down: set to `SOCKETCAN_BITRATE` with `restart-ms 100` and brought up.
+- Up at another bitrate, or one that cannot be read: the unit fails with exit
+  status 3, does not retry and does not touch the interface. Once nothing needs
+  the bus, run `sudo ip link set can0 down && sudo systemctl restart vesselstack-socketcan.service`.
+- Missing: the unit retries every 15 s (a late or replugged adapter).
+
+A changed `SOCKETCAN_BITRATE` is applied only when the interface comes up from
+down. The unit is a oneshot that stays active, so `vesselstackctl start` does
+not run it again. Instead, `configure-hardware.sh` compares the interface with
+the settings after every start, read-only. `vesselstackctl status` does the same
+while the unit is active, and shows `attention` for an interface at another bit
+rate, one taken down by hand, or one it cannot read.
+
+`configure-hardware.sh` exits with status 3 when SocketCAN needs you: the
+interface is up at other settings or unreadable, the adapter or the link helper
+is missing, the unit did not start, or the unit template is not this release's.
+The installed unit is then left as it is. `vesselstackctl start`, `restart`,
+backups and `install.sh --start` start everything else and end with a
+`WARNING`. An invalid setting (exit status 1) still stops them.
+
+With `SIGNALK_MODE=existing` the Signal K server reading the interface is not
+VesselStack's. The unit has no `ExecStop`, and `vesselstackctl stop`, `restart`,
+backups, updates and restore leave it running. The drop-in
+`/etc/systemd/system/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf`
+replaces the start and stop commands of any unit file in place, so a 0.22.1 unit
+that a restore puts back cannot take the interface down either. Backups do not
+contain it. The docker and native modes, and uninstall, remove it. Turning
+SocketCAN off and `vesselstackctl uninstall` only disable the unit, and the
+interface stays up until you take it down (`sudo ip link set can0 down`) or
+restart. So does switching from existing to docker or native and turning
+SocketCAN off in the same change. With `docker` or `native`, VesselStack stops
+its own Signal K first, then the unit, which takes the interface down.
+
 #### Home Assistant token for Boat Chat
 
 `HOME_ASSISTANT_TOKEN` is optional. Without it Boat Chat and the history indexer cannot read Home Assistant
@@ -1980,7 +2018,7 @@ SOCKETCAN_INTERFACE="vcan0"
 VESSELSTACK_CAN_CREATE_VCAN="true"   # creates vcan0 (modprobe vcan + ip link add) at boot
 ```
 
-For `vcan*` interfaces VesselStack renders `ip link set vcan0 up` only: virtual
+For `vcan*` interfaces the unit only brings `vcan0` up (when it is down): virtual
 CAN has no bitrate and rejects `type can`/`restart-ms`, so `SOCKETCAN_BITRATE` is
 ignored. With the default `VESSELSTACK_CAN_CREATE_VCAN=false` the interface must
 already exist (`sudo ip link add dev vcan0 type vcan`). Physical `can*` interfaces
