@@ -712,6 +712,36 @@ timer_line=$(grep -n -m1 '^systemctl start vesselstack-telemetry-indexer.timer$'
 if grep -qx 'systemctl reset-failed vesselstack-telemetry-sample.service' "$FAKE_BIN/calls.log"; then
     echo 'The backup cleared a sample run that was not running' >&2; exit 1
 fi
+# NOTE: the block below was written without being executed (it needs root); tests/test_can_lifecycle.py runs the same
+# guard on the extracted functions as an ordinary user.
+# SIGNALK_MODE=existing: a Signal K server VesselStack does not run reads the CAN interface. backup, restart and stop
+# never stop vesselstack-socketcan.service (its ExecStop took the interface down under that server, whose NMEA 2000 data
+# then stayed gone); with docker Signal K a restart still stops it after the containers.
+cp -p "$APP_ROOT/config/vesselstack.env" "$TEST_ROOT/vesselstack.env.before-can"
+printf 'SIGNALK_MODE=existing\nSOCKETCAN_ENABLE=true\nSOCKETCAN_INTERFACE=can0\n' >> "$APP_ROOT/config/vesselstack.env"
+for can_command in backup restart stop; do
+    : > "$FAKE_BIN/calls.log"
+    can_args=()
+    [ "$can_command" != backup ] || can_args=("$BACKUP_ROOT")
+    run_ctl "$can_command" ${can_args[@]+"${can_args[@]}"} >/dev/null 2>"$TEST_ROOT/can-existing.err" || {
+        cat "$TEST_ROOT/can-existing.err" >&2; echo "existing-mode $can_command failed" >&2; exit 1; }
+    if grep -Eq '^systemctl (stop|restart|disable --now)( .*)? vesselstack-socketcan\.service' "$FAKE_BIN/calls.log"; then
+        echo "existing-mode $can_command stopped vesselstack-socketcan.service under the external Signal K server" >&2
+        grep 'socketcan' "$FAKE_BIN/calls.log" >&2; exit 1
+    fi
+done
+grep -q 'was left up for the Signal K server' "$TEST_ROOT/can-existing.err" || {
+    echo 'existing-mode stop did not say that the CAN interface was left up' >&2; exit 1; }
+sed -i 's/^SIGNALK_MODE=existing$/SIGNALK_MODE=docker/' "$APP_ROOT/config/vesselstack.env"
+: > "$FAKE_BIN/calls.log"
+run_ctl restart >/dev/null 2>&1 || { echo 'docker-mode restart with SocketCAN failed' >&2; exit 1; }
+down_line=$(grep -n -m1 '^docker compose.* down$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+can_line=$(grep -n -m1 '^systemctl stop vesselstack-socketcan.service$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+if [ -z "$down_line" ] || [ -z "$can_line" ] || [ "$down_line" -ge "$can_line" ]; then
+    echo 'docker-mode restart no longer stops vesselstack-socketcan.service after the containers' >&2
+    exit 1
+fi
+cp -p "$TEST_ROOT/vesselstack.env.before-can" "$APP_ROOT/config/vesselstack.env"
 # A backup killed right after `compose down` leaves the record naming what was running (the fake docker lists six
 # services), and `resume` starts exactly those and removes the record.
 : > "$FAKE_BIN/calls.log"

@@ -151,7 +151,9 @@ if grep -nE -- '--token' "$ROOT/scripts/bootstrap-influx.sh"; then
     echo "bootstrap-influx.sh must pass the token via INFLUX_TOKEN, not argv" >&2
     exit 1
 fi
-grep -qF '@CAN_LINK_ARGS@' "$ROOT/systemd/vesselstack-socketcan.service.in"
+grep -qF '@CAN_HELPER_ARGS@' "$ROOT/systemd/vesselstack-socketcan.service.in"
+grep -qxF '@CAN_EXEC_STOP@' "$ROOT/systemd/vesselstack-socketcan.service.in"
+python3 -m py_compile "$ROOT/scripts/socketcan-link.py"
 grep -q 'VESSELSTACK_CAN_CREATE_VCAN' "$ROOT/vesselstack.example.env"
 test -x "$ROOT/scripts/prepare-offline-bundle.sh"
 python3 -m unittest "$ROOT/tests/test_access_security.py"

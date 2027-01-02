@@ -1629,6 +1629,59 @@ TCP feed on port `5011`. Add a Signal K NMEA 0183 TCP client connection to
 interface and installs a 250-kbit/s-by-default systemd unit; the matching
 Signal K NMEA 2000 connection is added for you (below).
 
+The unit (`vesselstack-socketcan.service`) starts through
+`/usr/local/libexec/vesselstack/socketcan-link.py` and never takes an interface
+that is already up down:
+
+- Already up at `SOCKETCAN_BITRATE`: left as it is.
+- Down: set to `SOCKETCAN_BITRATE` with `restart-ms 100` and brought up.
+- Up at another bitrate, or one that cannot be read: the unit fails with exit
+  status 3, does not retry and does not touch the interface. Once nothing needs
+  the bus, run `sudo ip link set can0 down && sudo systemctl restart vesselstack-socketcan.service`.
+- Missing: the unit retries every 15 s (a late or replugged adapter).
+
+A changed `SOCKETCAN_BITRATE` is applied only when the interface comes up from
+down. The unit is a oneshot that stays active, so `vesselstackctl start` does
+not run it again. Instead, `configure-hardware.sh` compares the interface with
+the settings after every start, read-only. `vesselstackctl status` does the same
+while the unit is active, and shows `attention` for an interface at another bit
+rate, one taken down by hand, or one it cannot read.
+
+`configure-hardware.sh` exits with status 3 when SocketCAN needs you: the
+interface is up at other settings or unreadable, the adapter or the link helper
+is missing, the unit did not start, or the unit template is not this release's.
+The installed unit is then left as it is. `vesselstackctl start`, `restart`,
+backups and `install.sh --start` start everything else and end with a
+`WARNING`. An invalid setting (exit status 1) still stops them. So does the
+installer's preflight, which runs before anything is changed (and in the dry
+run that `vesselstackctl update` does before its backup). An interface that
+does not exist then stops the installation with "SocketCAN interface not
+detected". A virtual `vcan*` with `VESSELSTACK_CAN_CREATE_VCAN=true` is the
+exception. Only a status 3 after that preflight lets the other services
+start.
+
+With `SIGNALK_MODE=existing` the Signal K server reading the interface is not
+VesselStack's. The unit has no `ExecStop`, and `vesselstackctl stop`, `restart`,
+backups, updates and restore leave it running. The drop-in
+`/etc/systemd/system/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf`
+replaces the start and stop commands of any unit file in place, so a 0.22.1 unit
+that a restore puts back cannot take the interface down either. Backups do not
+contain it. The docker and native modes, and uninstall, remove it. Under a
+restored 0.22.1 or older, which neither writes nor removes it, the drop-in keeps
+the interface and bit rate this release last wrote. This holds even when the
+restored settings name others. The unit then never configures the restored
+interface. An up interface at another bit rate makes it stop with exit status 3,
+never taking an interface down. To apply the restored settings, remove the
+drop-in as the
+[changelog](../CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update)
+shows, then run `sudo vesselstackctl restart`. Under that older release the
+restart takes the interface down and up. Do it only when the boat is docked. Turning
+SocketCAN off and `vesselstackctl uninstall` only disable the unit, and the
+interface stays up until you take it down (`sudo ip link set can0 down`) or
+restart. So does switching from existing to docker or native and turning
+SocketCAN off in the same change. With `docker` or `native`, VesselStack stops
+its own Signal K first, then the unit, which takes the interface down.
+
 #### Home Assistant token for Boat Chat
 
 `HOME_ASSISTANT_TOKEN` is optional. Without it Boat Chat and the history indexer cannot read Home Assistant
@@ -1980,7 +2033,7 @@ SOCKETCAN_INTERFACE="vcan0"
 VESSELSTACK_CAN_CREATE_VCAN="true"   # creates vcan0 (modprobe vcan + ip link add) at boot
 ```
 
-For `vcan*` interfaces VesselStack renders `ip link set vcan0 up` only: virtual
+For `vcan*` interfaces the unit only brings `vcan0` up (when it is down): virtual
 CAN has no bitrate and rejects `type can`/`restart-ms`, so `SOCKETCAN_BITRATE` is
 ignored. With the default `VESSELSTACK_CAN_CREATE_VCAN=false` the interface must
 already exist (`sudo ip link add dev vcan0 type vcan`). Physical `can*` interfaces
@@ -1995,6 +2048,236 @@ canplayer -I /path/to/your-candump.log vcan0=can0   # add -l i to loop forever
 Point the Signal K NMEA 2000/SocketCAN connection at `vcan0`. Recorded logs
 contain vessel identifiers and positions: keep them outside the repository (the
 public-tree check rejects `.log` files) and never commit or share them.
+
+#### NMEA 2000 delivery check
+
+Signal K can keep answering while its SocketCAN connection has gone quiet. Its
+web page works, a battery monitor or Home Assistant keeps writing to InfluxDB,
+and no engine or tank reading arrives. The Signal K endpoint check and the
+stale-data check cannot see that. The NMEA 2000 delivery check can.
+
+It runs with `SOCKETCAN_ENABLE=true` in every Signal K mode: `docker`,
+`native` and `existing`, your own Signal K. It has no setting of its own.
+`sudo vesselstackctl doctor` runs it once, listening for 5 s.
+`sudo vesselstackctl nmea2000 verify` gives a receipt for an installation or
+update (see below). With alerts on (`ALERTS_ENABLE=true`) it also runs every
+minute, listening for 2.5 s. Alerts stay off until you turn them on.
+
+**Only a Signal K on this computer.** The check reads this computer's CAN
+interface, so it judges only a Signal K that runs here. `SIGNALK_URL` must be
+`localhost`, a loopback address such as `127.0.0.1` or `[::1]`, or an IP
+address of one of this computer's interfaces, written as a literal address. No
+host name is looked up, so `http://boat.local:3000` is not checked. Neither
+are short or numeric IPv4 forms, an IPv6 zone, a user name in the URL or a
+query. A `SIGNALK_URL` on another computer is never assumed to read this
+computer's CAN interface. Either way the check reports `could not be checked`
+and sends nothing to that address, not even the read token. `vesselstackctl`
+passes this computer's addresses from `ip -o addr show`. The alerts unit reads
+them from `/proc/net`. A managed Signal K uses `http://127.0.0.1:3000` when
+`SIGNALK_URL` is empty. In existing mode, an empty `SIGNALK_URL` is not
+checked.
+
+The check connects to the literal address it verified: `localhost` becomes
+`127.0.0.1`. With `https://`, the certificate must therefore be valid for that
+IP address and trusted by the system. A certificate issued only for
+`localhost` or a host name, or a self-signed one, fails that check. The result
+is then `could not be checked` (Signal K did not answer), or `NOT VERIFIED` in
+a receipt, and never a pass or a warning. Certificate checks are never turned
+off. Keep the existing secure configuration; a certificate that covers the verified literal address is required for HTTPS verification.
+
+**Access.** The check uses the read token that `sudo vesselstackctl
+signalk-token request` saved (`SIGNALK_READ_TOKEN`), as Boat Chat does. It asks
+for no other credential and files no request itself. A Signal K that allows
+reading without signing in needs no token. A secured Signal K without a valid
+token gives `could not be checked`, with the `signalk-token request` advice,
+and never a warning.
+
+How it decides, for your own vessel only (`vessels/self`):
+
+1. It reads Signal K once.
+2. It opens a receive-only `CAN_RAW` socket on `SOCKETCAN_INTERFACE`. The
+   socket gets NMEA 2000 data frames only. For each frame it notes the message
+   type (PGN) and the source address.
+3. It reads Signal K again and compares the values that came through the
+   Signal K connection for that interface. Each value is matched by its
+   source reference and PGN.
+
+The check finds the connection in one of two ways. With a managed Signal K, it
+reads VesselStack's `settings.json`. With your own Signal K it uses the values
+alone: it never reads your Signal K's settings. A source reference of the form
+`can0.43` (a connection named after the interface, in any letter case) or
+`vesselstack-n2k-can0.43` identifies the connection. Other labels are matched
+by PGN and source address alone. A value from another label that matches
+neither is another source, such as a network gateway.
+
+If matching values moved on between the two reads, data is delivered. Data is
+not delivered when two things are both true:
+
+- the bus carried at least 3 frames from devices that Signal K has shown
+  through that connection before;
+- none of those values moved on.
+
+A device that Signal K has never shown through the connection proves nothing
+either way. Think of a Signal K that started without opening its CAN
+connection. Then the result is `not verified`: it is neither a pass nor a
+warning. Such frames count only when they are in a short list of engine, tank,
+electrical, navigation and environment PGNs. With source priorities set (in
+`settings.json`, so only with a managed Signal K), navigation and environment
+types are left out of that list. Timestamps are only compared with each other,
+so a wrong system clock does not change the result.
+
+| `doctor` line | Meaning |
+| --- | --- |
+| `OK ... reaches Signal K` | Matching values moved on during the check. An extra `INFO` line says when some frequent message types did not update. That is normal for a device that sends "not available" values. |
+| `WARN ... is not reaching Signal K` | The bus carried at least 3 frames from devices that Signal K has shown through that connection before, and none of them updated. The line gives the frame count, the message categories and the age of Signal K's newest value from that interface. |
+| `INFO ... not verified` | Frames arrived, but Signal K shows no value that ever came from these devices through that connection, so there is nothing to compare. Check **Data Browser** for values from the interface. |
+| `INFO no NMEA 2000 frames ...` | A quiet bus. This is normal when engines and instruments are off. |
+| `INFO ... the same devices reach Signal K through another connection` | Another Signal K connection, such as a network gateway, delivers the same devices' data. |
+| `INFO ... not checked` | VesselStack is stopped for a backup or restart, an installation or update has not finished, or a managed Signal K is stopped or started less than 2 minutes ago. |
+| `INFO ... could not be checked` or `could not be compared` | `SIGNALK_URL` is not provably on this computer. Or Signal K did not answer, or refused the read (run `sudo vesselstackctl signalk-token request`). Or the frames carry no comparable message type. The passive listener may also be unavailable. Then only the kernel's receive counter is read, and the check never warns. |
+| `WARN SocketCAN interface ... is missing` or `is down` | No NMEA 2000 data can reach Signal K. Check the adapter and `vesselstackctl status`. |
+
+**What to do after a warning.** Nothing was restarted. The advice depends on
+the mode:
+
+- **Managed Signal K** (`docker` or `native`). Check **Server > Data
+  Connections** and the Signal K log. When a short pause of Signal K data is
+  safe, run `sudo vesselstackctl restart`: chartplotter apps and engine
+  readings stop for about a minute.
+- **Your own Signal K** (`existing`). VesselStack does not manage it:
+  `sudo vesselstackctl restart` restarts neither that Signal K nor its CAN
+  connection. Check its **Server > Data Connections** page and its log. Restart
+  it yourself only when the boat is docked and a pause of its data is safe.
+  Then run the check again.
+
+**Install and upgrade receipt.** `sudo vesselstackctl nmea2000 verify` runs up
+to 3 passive checks, 10 s apart (`--samples 1` to `5`, `--interval 0` to `60`,
+`--window` up to 30 s). It stops at the first delivered result. It prints one
+receipt, with `--json` for scripts:
+
+| Receipt | Exit | Meaning |
+| --- | --- | --- |
+| `PASS` | 0 | At least one check saw Signal K update values from the interface. |
+| `DEGRADED` | 4 | At least 2 checks found frames from known devices and no update, and none passed. The receipt carries the mode's advice. |
+| `NOT VERIFIED` | 3 | Anything else: a quiet bus, no source evidence, another connection, a Signal K that did not answer or refused the read, a `SIGNALK_URL` not on this computer, a backup in progress, a missing helper, or a check that did not finish. |
+| `NOT APPLICABLE` | 0 | SocketCAN is off or Signal K is not used. |
+
+Any other exit status means the command did not run the check: for example 1
+for an unfinished restore, or 75 while another operation holds the lifecycle
+lock. Treat it as `NOT VERIFIED`. No data is never a pass. `NOT VERIFIED` is
+not proof of delivery or of a fault. Run it again with the engines or instruments on. `sudo vesselstackctl
+nmea2000 check` runs one check and prints the `doctor` line. Both commands
+take the lifecycle lock, so a backup, restart, restore or update cannot begin
+in the middle of the check. They hold it for as long as they run: `check` up to
+40 s, and `verify` about 4 to 30 s with the defaults. The largest options
+(`--samples 5 --interval 60 --window 30`) can take up to its 600 s limit.
+While it is held, `vesselstackctl start`, `restart`, `backup`, `update` or
+`restore` started by hand exits 75 ("lifecycle lock is busy") and changes
+nothing: run it again afterwards. A scheduled backup that starts then is
+recorded as `skipped_busy` and is not run until its next time. The boot-time
+resume waits up to 600 s for the lock, and the homepage refresh up to 240 s.
+Run a long `verify` when no backup is due. An installer or update that already holds the lock
+can call `vesselstackctl nmea2000 verify` as it is. For such flows, the
+shell function `can_delivery_run TIMEOUT check|verify [OPTIONS]` in
+`vesselstackctl` runs the helper the same way and returns its exit status. The
+helper never inherits the lifecycle lock's descriptor: `can_delivery_run`
+closes it for the helper only, and `vesselstackctl` keeps holding the lock.
+
+**The installer's receipt.** `install.sh --start` runs `vesselstackctl
+nmea2000 verify` once, with its default 3 checks. So do `vesselstackctl update`
+and Control Panel updates, which run it. It runs after every service has
+started and after the installation is recorded as finished: while
+`config/install-in-progress` exists, the check reports "an installation or update
+has not finished". The installer holds the lifecycle lock and passes it on, so
+the check never waits for it, and no backup, restart or restore can begin
+during it.
+
+| Installer line | When |
+| --- | --- |
+| `NMEA 2000 delivery receipt: PASS` | A check saw Signal K update values from the interface. |
+| `... DEGRADED`, then `WARNING: NMEA 2000 data is not reaching Signal K` | At least 2 checks found frames from known devices and no update, and none passed. The mode's advice follows, and the warning says not to restore or roll back for this. An older release takes the interface down and up again. |
+| `... NOT VERIFIED (... passive checks)` | A quiet bus, a Signal K that did not answer or refused the read, a Signal K that started less than 2 minutes ago, a `SIGNALK_URL` not on this computer, and the other cases above. |
+| `... NOT VERIFIED (reason; nothing was restarted)` | The check did not run or did not finish: the lifecycle lock was busy (75), `vesselstackctl` could not be run, it returned another status, or it passed the time limit. |
+| `... NOT VERIFIED (not checked during a restore)` | A restore runs the installer within its own time limit, so the check is left to you. |
+| `... NOT VERIFIED (the installation has not finished ...)` | InfluxDB failed, so the installation is unfinished and exits 1 as before. |
+| `... NOT APPLICABLE` | SocketCAN is off or Signal K is not used. |
+
+The receipt never changes the installer's exit status. A finished update stays
+finished and is never rolled back or restored because of it. Nothing is
+restarted, your own Signal K least of all. The check takes about 4 s when it
+passes and about 30 s otherwise. `VESSELSTACK_N2K_RECEIPT_TIMEOUT` caps it
+at 180 s by default (1 to 600). After that the installer reports `NOT VERIFIED`
+and goes on. Because the helper's own time limits are shorter, the cap is
+reached only if something hangs.
+
+After an update from 0.22.1 or older with `SIGNALK_MODE=existing`, when a
+pre-update backup was taken, the installer first prints a `NOTE`. That older
+release's backup took the CAN interface down and up once, and your Signal K may
+have lost its NMEA 2000 data. See the
+[changelog](../CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update).
+A receipt that is not `PASS` then ends with the recovery. With the engines or
+instruments on, check that your Signal K shows fresh NMEA 2000 data. If it has
+stopped, restart that server yourself, and only when the boat is docked and a
+pause of its data is safe. The installer cannot tell whether the boat is
+underway, so it never acts on its own.
+
+With alerts on, one bad minute is not enough. An alert needs 3 runs in a row
+that found frames Signal K did not take in, then a 5-minute hold. One good run
+resets the count. A quiet bus, a stopped Signal K, a backup, "not verified" or
+"cannot tell" neither counts nor clears. The message ends "Nothing was
+restarted. Run: sudo vesselstackctl doctor". It repeats every
+`ALERT_REPEAT_MINUTES`, and "NMEA 2000 data is reaching Signal K again."
+follows recovery.
+
+**What it never does.** It never transmits a CAN frame. It never starts, stops
+or restarts Signal K or any other service, and never changes a setting. It
+never turns alerts on. It reports categories and counts only: never source
+addresses, device names, your vessel's identity, the Signal K address or the
+token. It runs as the VesselStack service user. A raw CAN socket needs no
+capability, and the script refuses to run as root (exit 5). `vesselstackctl`
+passes the read token on standard input, in an otherwise empty environment.
+Requests to Signal K ignore proxy settings and never follow a redirect.
+
+**Operational impact.** `doctor` takes about 6 s longer with SocketCAN on.
+An installation or update with SocketCAN on takes about 4 to 30 s longer
+for the receipt, at most 180 s.
+`nmea2000 verify` takes about 4 s when its first check passes, and about 30 s
+with the default 3 checks. With alerts on, each run listens for 2.5 s and
+reads `vessels/self` twice. The alerts
+unit allows `AF_CAN` sockets (`RestrictAddressFamilies`). It still has no
+capabilities, and `ProtectKernelModules` stops it loading the CAN modules. If
+the socket cannot be opened, the check falls back to the receive counter and
+never warns.
+
+**Limits.** It shows that delivery failed, not why. Signal K logs and **Server >
+Data Connections** tell you more. It reads `vessels/self`, so NMEA 2000 data
+that Signal K maps elsewhere is not judged. It does not check the
+InfluxDB-to-VesselTwin leg. With your own Signal K, the check knows the
+connection only from its values. A label that names neither the interface nor
+`vesselstack-n2k-` is matched by PGN and source address alone. A Signal K
+whose values carry no PGN and no such label is reported as `could not be
+checked`. A Signal K at a host name, or on another computer, is not checked.
+The installer's receipt only reports. Recovery is left to you. A guarded,
+opt-in recovery could follow later. It would have to go through the
+lifecycle lock, respect manual stops, backups, restores and updates, and never
+act while underway or when that is unknown.
+
+**Verify.** Run `sudo vesselstackctl nmea2000 verify` with the engines or
+instruments on. The receipt should be `PASS`. `sudo vesselstackctl doctor`
+shows the same result on its `NMEA 2000` line. With alerts on, run
+`sudo vesselstackctl alerts status`. On a lab machine with `vcan0` (see above),
+replay a log, then turn the Signal K connection off under **Server > Data
+Connections** while the replay continues. The receipt should become
+`DEGRADED` and `doctor` should warn. Turn the connection back on and both
+should report a pass again.
+
+**Rollback.** The check has no switch of its own. `doctor` and `nmea2000` only
+report, and the alert stops when you turn the alerts off (see
+[Alerts](#alerts)). An earlier release has no `nmea2000` command, and neither
+runs nor removes
+`/usr/local/libexec/vesselstack/vesselstack-can-delivery.py`, so the file stays
+unused after a downgrade. Restoring a backup made before this change removes
+it. Nothing else changes.
 
 ### Grafana
 
@@ -2646,7 +2929,9 @@ messages with the Telegram Bot API `sendMessage` call only. It never calls
 polls the same bot token. The unit is sandboxed like the other VesselStack services
 (`ProtectSystem=strict`, no capabilities, `PrivateDevices`, `ProtectKernelLogs`,
 `RestrictSUIDSGID`, `RestrictRealtime`, `SystemCallFilter=@system-service`, read-write
-access only to `$VESSELSTACK_DATA/alerts` and to its own `/run/vesselstack-alerts`). The script refuses to run as root
+access only to `$VESSELSTACK_DATA/alerts` and to its own `/run/vesselstack-alerts`).
+`RestrictAddressFamilies` allows `AF_UNIX`, `AF_INET`, `AF_INET6` and, for the receive-only
+[NMEA 2000 delivery check](#nmea-2000-delivery-check), `AF_CAN`. The script refuses to run as root
 (`sudo vesselstackctl alerts ...` drops to the service user, or refuses when neither
 `runuser` nor `setpriv` exists). The units are always rendered; the timer is
 enabled only while `ALERTS_ENABLE=true`. A plain installer rerun on a running system starts
@@ -2727,6 +3012,13 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   when the managed Signal K data path is in use (`SIGNALK_MODE` docker or native with
   `SIGNALK_DATAPATH_AUTOCONFIG=true`). After a start, a new stale-data message also waits until the boat
   computer has been up for `ALERT_STALE_DATA_MINUTES`.
+- **NMEA 2000 data not reaching Signal K** (`n2k`, with `SOCKETCAN_ENABLE=true` and a Signal K on this
+  computer, managed or your own `existing` one):
+  the [NMEA 2000 delivery check](#nmea-2000-delivery-check) found frames on the bus that Signal K did not
+  take in, on 3 runs in a row, then held for 5 minutes. It catches a silent CAN connection that the
+  stale-data check misses while other sources keep writing. One good run resets the count. A quiet bus,
+  a stopped or starting Signal K, a backup, "not verified" or "cannot tell" neither counts nor clears it. Nothing is restarted.
+  "NMEA 2000 data is reaching Signal K again." follows recovery.
 - **Bilge** and **shore power** (need the entity keys): polls the Home Assistant REST API
   with the `HOME_ASSISTANT_TOKEN` already used by Boat Chat. Bilge alerts on the first poll
   that reads `on` (no hold-down); shore power alerts after `off` for 60 seconds. **An offline
@@ -2777,8 +3069,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   back" is sent.
 - **Stack component down** (3 minute hold-down): HTTP probes of InfluxDB (`/health`), Home
   Assistant and Signal K (managed modes), and `systemctl is-active` for the enabled
-  VesselStack units. Among the reading checks, only these component-down checks, the stale-data check
-  and the battery "readings have stopped" count pause while
+  VesselStack units. Among the reading checks, only these component-down checks, the stale-data check,
+  the NMEA 2000 delivery check and the battery "readings have stopped" count pause while
   `vesselstack-backup.service` is really active (systemd `ActiveState`, not a stale marker file), because a backup stops the stack on purpose; battery,
   bilge and shore power keep running. The pause lasts as long as the backup (up to its timeout,
   about 2 h 15 min), and a manual `sudo vesselstackctl backup` can raise component-down alerts.

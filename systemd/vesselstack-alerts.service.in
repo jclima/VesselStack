@@ -11,6 +11,8 @@ WorkingDirectory=@VESSELSTACK_DATA@/alerts
 EnvironmentFile=@VESSELSTACK_ROOT@/config/boat-chat.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=VESSELSTACK_DATA=@VESSELSTACK_DATA@
+# Lets the NMEA 2000 delivery check see an unfinished installation or update (config/install-in-progress).
+Environment=VESSELSTACK_ROOT=@VESSELSTACK_ROOT@
 # The Telegram bot token is saved by Boat Chat Settings in this file; it wins over the env file above.
 Environment=BOAT_CHAT_ENV=@VESSELSTACK_DATA@/boat-chat/boat-chat.env
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/vesselstack/vesselstack-alerts.py run
@@ -30,7 +32,9 @@ LockPersonality=true
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_CAN: the NMEA 2000 delivery check listens (receive only) on the SocketCAN interface. No capability is needed
+# for a raw CAN socket, and ProtectKernelModules keeps this unit from loading the CAN modules itself.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_CAN
 RestrictNamespaces=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

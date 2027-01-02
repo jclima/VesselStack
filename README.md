@@ -73,6 +73,16 @@ The interactive choice requires a Control Panel that includes this feature. On a
 
 Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
 
+### Check that NMEA 2000 data reaches Signal K
+
+Signal K can keep answering while its NMEA 2000 connection has gone quiet, so no engine or tank readings arrive. With SocketCAN on (`SOCKETCAN_ENABLE=true`), `sudo vesselstackctl doctor` listens to the bus for 5 s and compares it with what Signal K updated. This works with a managed Signal K and with your own (`SIGNALK_MODE=existing`), as long as `SIGNALK_URL` is `localhost` or an IP address of this computer. It warns when the bus carries data from devices that Signal K showed before and is no longer taking in. A quiet bus, with engines and instruments off, is not a fault. Neither is a device that Signal K has never shown: that is reported as not verified.
+
+`sudo vesselstackctl nmea2000 verify` prints one receipt: `PASS` (exit 0), `DEGRADED` (exit 4) or `NOT VERIFIED` (exit 3). No data is never a pass. The installer runs it once after an installation or update has started the services, and says `NOT APPLICABLE` when SocketCAN is off. The receipt never fails, rolls back or restarts anything, and the update stays installed whatever it says. It is not run during a restore. With the engines and instruments off it says `NOT VERIFIED`: run it again once they are on. While `verify` runs it holds the lifecycle lock: usually under 30 s, up to 600 s with the largest options. A `start`, `restart`, backup or update started meanwhile exits 75 ("lifecycle lock is busy"), and a scheduled backup is skipped until its next time. With alerts on, the same check runs every minute. You get a message only after 3 bad runs in a row and a 5-minute hold. The check never turns alerts on.
+
+**Operational impact.** The check only listens and reads. It never sends on the bus and never restarts anything. With your own Signal K, restarting VesselStack does not restart it, so the advice is to check its connection and restart it yourself only when the boat is docked. The read token goes only to a Signal K on this computer. The check reports message categories and counts, never device addresses, the Signal K address or your boat's identity.
+
+**Verify.** Run `sudo vesselstackctl nmea2000 verify` with the engines or instruments on and read the receipt. **Rollback.** The check has no switch of its own. `doctor` and `nmea2000` only report, and turning alerts off stops the message. [How the check decides, its limits and lab testing](docs/REFERENCE.md#nmea-2000-delivery-check)
+
 ### See what’s running on the boat computer
 
 Open **Control Panel → Containers** to see running and stopped containers, including Dockge itself. Choose a name for uptime, processor and memory use, image version and recent diagnostic events where available. [How to read the list](docs/CONTROL_PANEL.md#containers) explains why Dockge shows some projects as unmanaged.
@@ -200,6 +210,34 @@ The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automa
 If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service under **Apps**. You don’t need to repeat the restore.
 
 ## Current release
+
+### Not released yet
+
+- **NMEA 2000 with your own Signal K server.**
+  [Unreleased](CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update),
+  not in 0.22.1. With `SIGNALK_MODE=existing` and `SOCKETCAN_ENABLE=true`, `stop`, `restart`, backups, updates and
+  restore no longer take the CAN interface down, so your Signal K server keeps its NMEA 2000 data. A systemd
+  drop-in keeps that true when a restored 0.22.1 backup or a restore rollback puts the older unit back. In every
+  mode the unit leaves an interface that is already up at `SOCKETCAN_BITRATE` as it is. An up interface at
+  another bit rate, or one that cannot be read, is left as it is: `start`, backups and `install.sh --start`
+  start everything else and end with a `WARNING`, and `vesselstackctl status` shows SocketCAN as `attention`.
+  An adapter that is missing when the installer begins still stops its preflight, with nothing changed.
+  Docker and native Signal K still stop the interface with the stack.
+- **Operational impact.** The update from 0.22.1 or older still takes the interface down and up once, because
+  the older release runs that update's backup. This is a known limitation. The installer says so after that
+  update and runs the [NMEA 2000 delivery receipt](#check-that-nmea-2000-data-reaches-signal-k). If it is not
+  `PASS`, check your Signal K server's NMEA 2000 data while instruments are on. If the data stopped, restart the
+  server yourself, and only when the boat is docked. VesselStack never restarts it. A changed
+  `SOCKETCAN_BITRATE` applies only when the interface comes up from down (at boot, or after you take it down).
+  Turning SocketCAN off, uninstalling, or leaving existing mode and turning SocketCAN off together leaves the
+  interface up until you take it down or restart. The installer adds
+  `/usr/local/libexec/vesselstack/socketcan-link.py`.
+- **Verify and rollback.** `sudo vesselstackctl status`, `systemctl status vesselstack-socketcan` and
+  `ip -details link show can0` after `sudo vesselstackctl restart`. Automated checks use a synthetic `ip` and
+  `systemctl` only. Not yet tried on a Raspberry Pi with a CAN adapter or on a boat. To roll back, restore the
+  pre-update backup. The drop-in stays and keeps the interface up under the older release until you remove it.
+  It also keeps this release's interface and bit rate, even if the restored backup names others. Remove it
+  only when the boat is docked. [Details](CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update).
 
 ### 0.22.1
 
