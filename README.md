@@ -959,7 +959,46 @@ Boat Chat converts known Home Assistant readings to your preferred units, honour
 
 Boat Chat history counts only your own boat. It reads the InfluxDB points that the Signal K plugin marks with `self` = `true`, plus pitch, roll and yaw, which the plugin never marks. **Operational impact:** there is no migration. Answers do not change where only your boat is recorded. If your Signal K server also records other vessels, such as AIS targets, they are no longer mixed in. Home Assistant history is not affected. `scripts/cruise-efficiency.py` follows the same rule. To verify, ask for your speed over ground for yesterday and compare it with your instruments or log. To roll back, restore the pre-update backup; the installer refuses downgrades.
 
-The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default. Start with `sudo vesselstackctl ha-setup plan` to preview the actual dashboard views. Add `--json` for scripts. Boat shows a compact comfort summary when readings exist, a coverage count that points to System when readings are missing, and a primary battery value that falls back from charge to voltage. System lists live coverage gaps and gives the setup command when no core readings are configured. Battery detail stays in Energy & comfort rather than being duplicated in Aboard. Apply only when the preview is right with `sudo vesselstackctl ha-setup apply`. Use `sudo vesselstackctl ha-setup status` to check generated files and `sudo vesselstackctl ha-setup remove` to remove the managed setup. Engine status says running when any valid RPM is above 300, otherwise it needs every configured engine RPM. Fuel totals, endurance and range stay unavailable when their inputs are incomplete, invalid or negative. The map shows a position only while it is fresh. Keep independent marine instruments and alarms available.
+The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default.
+Dashboard revision 4 adds **Check before leaving** with **Latest readings** and a read-only **Power and batteries**
+list. Its address is `/vesselstack-boat/away`. The view says: "This dashboard is
+local. It does not enable remote access or send alerts." It turns nothing on. It points to
+`sudo vesselstackctl alerts status` for VesselStack alerts, which are set up separately.
+Check **System** for stale, missing or invalid readings. In **Energy & comfort**, **Battery banks** shows
+signed current per bank and up to 24 h of available Home Assistant history. Boat keeps its comfort summary
+and falls back to voltage when charge is unavailable. Boat, Latest readings and System word each reading the same
+way: a value marked `fresh`, or its status `missing`, `stale` or `invalid`, or `unavailable`. Boat no longer
+says `no data`. Each view adds when Home Assistant last recorded the poll status, read again each minute, and says this is
+not the time of the Signal K reading. During a Signal K outage that time can stop at the first failed poll. Zero charge and zero AC voltage still display. Negative AC voltage is invalid. The map needs a fresh
+position. Missing engine readings can leave engine status unknown and fuel estimates unavailable.
+
+Before upgrading from revision 3, save any edits to the managed package, Jinja helper or dashboard
+separately and restore the original files. An upgrade stops if any of those edits remain, even with
+`--force`. The three files must upgrade together. If Home Assistant rejects the new configuration,
+`apply` restores those files and `configuration.yaml`, restarts nothing and leaves your saved answers as they were.
+
+The battery line on Boat and in Latest readings calls a bank `House bank` only when it is a confirmed house bank:
+the boat profile's primary bank, or the one bank with role `house` in your answers or profile. A silent house
+bank shows `missing`, `stale`, `invalid` or `unavailable`, never the starter bank's reading.
+A boat with a single bank of unknown or unconfirmed role shows it by id and role, for example
+`Battery shunt (role not confirmed)`. A confirmed starter bank is never shown there. Otherwise the line says the house
+bank is `not identified`, and Check before leaving says how to name it with
+`sudo vesselstackctl ha-setup apply`. Nothing changes until you answer. Power and batteries still lists every bank with its role. Revision 3
+recorded no role origins. Its probe saved every bank as `house`, and its prompt saved the first bank you typed as
+`house` and the rest as `other`. Saved answers in either pattern are kept but shown as not confirmed until you
+answer the battery question with roles, for example `house:shunt=House, starter:start=Start`. Other saved
+roles, such as a `starter` bank, and origins this revision recorded are kept as confirmed. A bank given to
+`apply --answers-stdin` without a `"role"` is kept as `house` but not confirmed, and `apply` says so. Boat profile banks keep
+their labels and roles. A listed bank Signal K does not report is still generated and adds its own sensors.
+Existing battery entity ids are not renamed. Battery temperature, cabin and outside temperature and AC voltage
+stay generated once found, even when a later apply cannot read Signal K. See
+[battery roles](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) for details.
+
+**Operational impact.** Source status sensors share the 10 s Signal K poll. Check before leaving adds no remote access
+or alerts. The new titles and wording add no entities and rename none. Keep independent instruments and alarms available. **Verify** the tabs and sensors with
+`sudo vesselstackctl ha-setup plan --json`. Apply with `sudo vesselstackctl ha-setup apply` when ready
+for a Home Assistant restart. Check `sudo vesselstackctl ha-setup status`. **Rollback** with
+`sudo vesselstackctl ha-setup remove`. Keep your own dashboard in a separate file.
 
 **Pair a phone.** In easy sign-in you can simply type the boat code once on each device ([daily use](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes)). You can also use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 

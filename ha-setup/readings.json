@@ -68,6 +68,8 @@
      "max_age": 120},
     {"key": "power", "name": "power", "paths": ["electrical.batteries.{i}.power"], "quantity": "power",
      "max_age": 120},
+    {"key": "temperature", "name": "temperature", "paths": ["electrical.batteries.{i}.temperature"],
+     "quantity": "temperature", "max_age": 120, "optional": true},
     {"key": "time_left", "name": "time left", "paths": ["electrical.batteries.{i}.capacity.timeRemaining"],
      "quantity": "duration", "max_age": 900, "max_si": 864000}
   ],

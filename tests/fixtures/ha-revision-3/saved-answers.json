@@ -1,0 +1,76 @@
+{
+  "note": "FICTIONAL DATA. The answers and pins that revision 3 (commit 780a3c2) saves in config/ha-setup.json after `ha-setup apply --yes` with a live probe of tests/fixtures/<name>.json, produced by running the 780a3c2 inventory code. Revision 3 saves every probed battery bank with role house and records no origin. The entry 'typed start first' is what it saves when the owner types the banks at its prompt as 'start=Start, shunt=Shunt' (Enter keeps engines and tanks): its prompt made the first bank typed house and the rest other. install/ is a whole revision 3 installation (install/ha-setup.json is its config/ha-setup.json; install/ha-config/ is its Home Assistant configuration directory), made by running the 780a3c2 vesselstackctl shell section and ha-setup code with a docker stub, an unreachable Signal K, engine aft, and --answers-stdin given the battery rows that prompt makes of 'start=Start, shunt=Shunt'.",
+  "fixtures": {
+    "signalk-self-single-docked": {
+      "answers": {
+        "batteries": [
+          {"id": "house", "label": "House", "role": "house"}
+        ],
+        "engines": [
+          {"id": "main", "label": "Main"}
+        ],
+        "tanks": [
+          {"id": "0", "kind": "fuel", "label": "Fuel 0"}
+        ]
+      },
+      "pins": {
+        "engine.main.coolant": "propulsion.main.temperature",
+        "single.depth": "environment.depth.belowKeel"
+      }
+    },
+    "signalk-self-twin": {
+      "answers": {
+        "batteries": [
+          {"id": "shunt", "label": "Shunt", "role": "house"},
+          {"id": "start", "label": "Start", "role": "house"}
+        ],
+        "engines": [
+          {"id": "port", "label": "Port"},
+          {"id": "starboard", "label": "Starboard"}
+        ],
+        "tanks": [
+          {"id": "0", "kind": "freshWater", "label": "Fresh water 0"},
+          {"id": "0", "kind": "fuel", "label": "Fuel 0"},
+          {"id": "1", "kind": "fuel", "label": "Fuel 1"}
+        ]
+      },
+      "pins": {
+        "engine.port.coolant": "propulsion.port.temperature",
+        "engine.starboard.coolant": "propulsion.starboard.coolantTemperature",
+        "single.course_over_ground": "navigation.courseOverGroundTrue",
+        "single.depth": "environment.depth.belowTransducer",
+        "single.heading": "navigation.headingMagnetic",
+        "tank.fuel.0.volume": "tanks.fuel.0.currentVolume",
+        "tank.fuel.1.volume": "tanks.fuel.1.currentVolume"
+      }
+    },
+    "signalk-self-twin typed start first": {
+      "tree": "signalk-self-twin",
+      "typed": "start=Start, shunt=Shunt",
+      "answers": {
+        "batteries": [
+          {"id": "start", "label": "Start", "role": "house"},
+          {"id": "shunt", "label": "Shunt", "role": "other"}
+        ],
+        "engines": [
+          {"id": "port", "label": "Port"},
+          {"id": "starboard", "label": "Starboard"}
+        ],
+        "tanks": [
+          {"id": "0", "kind": "freshWater", "label": "Fresh water 0"},
+          {"id": "0", "kind": "fuel", "label": "Fuel 0"},
+          {"id": "1", "kind": "fuel", "label": "Fuel 1"}
+        ]
+      },
+      "pins": {
+        "engine.port.coolant": "propulsion.port.temperature",
+        "engine.starboard.coolant": "propulsion.starboard.coolantTemperature",
+        "single.course_over_ground": "navigation.courseOverGroundTrue",
+        "single.depth": "environment.depth.belowTransducer",
+        "single.heading": "navigation.headingMagnetic",
+        "tank.fuel.0.volume": "tanks.fuel.0.currentVolume",
+        "tank.fuel.1.volume": "tanks.fuel.1.currentVolume"
+      }
+    }
+  }
+}
