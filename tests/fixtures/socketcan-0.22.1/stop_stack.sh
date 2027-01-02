@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 stop_stack() {
     local agent_was_active=0
     ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null || agent_was_active=1
