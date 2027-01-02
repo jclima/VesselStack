@@ -1,6 +1,8 @@
 """`vesselstackctl ha-setup`: the shell half (managed packages block, check_config gate, rollback), run on macOS and Linux.
 
 The bash functions are cut out of scripts/vesselstackctl; docker is a stub whose check_config result is chosen per test."""
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -19,6 +21,9 @@ echo "docker $*" >> "$CALLS"
 case "$*" in
   *"ps --status running"*) echo homeassistant ;;
   *check_config*)
+    if [ -n "$SNAPSHOT" ]; then   # keep what check_config was shown
+      n=$(ls "$SNAPSHOT" | wc -l | tr -d ' '); cp -R "$SNAPSRC" "$SNAPSHOT/$((n+1))"
+    fi
     if [ -n "$CHECKDIR" ]; then
       n=$(cat "$CHECKDIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$CHECKDIR/n"
       [ -f "$CHECKDIR/$n.out" ] && cat "$CHECKDIR/$n.out"
@@ -64,7 +69,7 @@ class HaSetupShellTests(unittest.TestCase):
         (bindir / "docker").chmod(0o755)
         self.calls = self.base / "calls"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SIGNALK", "VESSELSTACK", "BOAT", "TMPDIR"))}
-        self.env.update(PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin", CALLS=str(self.calls), CHECK_FAIL="",
+        self.env.update(PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin", CALLS=str(self.calls), CHECK_FAIL="", SNAPSHOT="",
                         BOAT_UNITS="us_customary", BOAT_NAME="Test Boat", SIGNALK_URL="http://127.0.0.1:9",
                         SIGNALK_READ_TOKEN="")
 
@@ -229,7 +234,8 @@ class HaSetupShellTests(unittest.TestCase):
         self.assertIn("/vesselstack-boat", out)
         dashboard = (self.data / "homeassistant/vesselstack/dashboard.yaml").read_text()
         self.assertIn('path: "away"', dashboard)
-        self.assertIn("Captain’s Briefing", dashboard)
+        self.assertIn("Check before leaving", dashboard)
+        self.assertIn("This dashboard is local. It does not enable remote access or send alerts.", dashboard)
         self.assertIn("packages: !include_dir_named", self.cfg.read_text())
         self.assertTrue((self.root / "config/ha-setup.json").exists())
         log = self.calls_log()
@@ -265,6 +271,39 @@ class HaSetupShellTests(unittest.TestCase):
         self.assertFalse((self.root / "config/ha-setup.json").exists())
         gen = self.data / "homeassistant/vesselstack"
         self.assertFalse(gen.exists() and any(p.is_file() for p in gen.rglob("*")))
+        self.assertNotIn("restart homeassistant", self.calls_log())
+
+    def test_check_config_rejection_keeps_a_real_revision_three_installation(self):
+        # tests/fixtures/ha-revision-3/install was left by the 780a3c2 vesselstackctl and ha-setup (see its note).
+        install = ROOT / "tests/fixtures/ha-revision-3/install"
+        shutil.copy2(install / "ha-setup.json", self.root / "config/ha-setup.json")
+        shutil.copytree(install / "ha-config", self.data / "homeassistant", dirs_exist_ok=True)
+        for p in (self.data / "homeassistant").rglob("*"):
+            p.chmod(0o755 if p.is_dir() else 0o644)
+        state_path = self.root / "config/ha-setup.json"
+        state = json.loads(state_path.read_text())
+        gen = self.data / "homeassistant"
+        # It really is revision 3: no role origins, files matching their recorded hashes, our block in place.
+        self.assertEqual((state["generator"], "role_origins" in state), (3, False))
+        self.assertEqual(state["answers"]["batteries"], [{"id": "start", "label": "Start", "role": "house"},
+                                                         {"id": "shunt", "label": "Shunt", "role": "other"}])
+        for rel, digest in state["files"].items():
+            self.assertEqual(hashlib.sha256((gen / rel).read_bytes()).hexdigest(), digest, rel)
+        self.assertEqual(self.state(), "managed:")
+        before = {p: p.read_bytes() for p in gen.rglob("*") if p.is_file()}
+        saved = state_path.read_bytes()
+        shown = self.base / "shown"
+        shown.mkdir()
+        rc, out, err = self.run_sh("ha_setup_apply --yes", CHECK_FAIL="1", SNAPSHOT=str(shown), SNAPSRC=str(gen))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("rejected", err)
+        # The rejected check saw the revision 4 files; all of them then went back to the revision 3 bytes.
+        rejected = shown / str(len(list(shown.iterdir())))
+        for rel in state["files"]:
+            self.assertNotEqual((rejected / rel).read_bytes(), before[gen / rel], rel)
+        self.assertIn("Check before leaving", (rejected / "vesselstack/dashboard.yaml").read_text())
+        self.assertEqual(state_path.read_bytes(), saved)
+        self.assertEqual({p: p.read_bytes() for p in gen.rglob("*") if p.is_file()}, before)
         self.assertNotIn("restart homeassistant", self.calls_log())
 
     def test_no_restart_skips_the_restart(self):

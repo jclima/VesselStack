@@ -162,6 +162,232 @@ class ValidationTests(unittest.TestCase):
 
 
 
+def bank_probe(*ids):
+    """A probe result that reports a fictional voltage for each bank id."""
+    tree = {"electrical": {"batteries": {i: {"voltage": {"value": 12.6, "timestamp": "2026-01-01T12:00:00.000Z"}}
+                                         for i in ids}}}
+    return {"ok": True, "error": None, **catalog.extract_leaves(tree, NOW)}
+
+
+# Fictional boat profile: house bank "b", starter bank "a" ("a" sorts first).
+BANK_PROFILE = {"engines": [], "tanks": [], "batteries": [{"id": "b", "label": "House", "role": "house"},
+                                                          {"id": "a", "label": "Start", "role": "starter"}]}
+
+
+def banks(inv):
+    return [(r["id"], r["label"], r["role"], r["declared"], r["detected"]) for r in inv["batteries"]]
+
+
+class BatteryRoleTests(unittest.TestCase):
+    def test_probe_keeps_declared_labels_and_roles_in_probe_order(self):
+        inv = build(None, bank_probe("a", "b"), BANK_PROFILE)
+        self.assertEqual(banks(inv), [("a", "Start", "starter", True, True), ("b", "House", "house", True, True)])
+        self.assertEqual(inv["sources"]["batteries"], "probe")
+        self.assertEqual([r["slug"] for r in inv["batteries"]], ["a", "b"])
+
+    def test_declared_bank_the_probe_does_not_see_is_kept(self):
+        inv = build(None, bank_probe("a"), BANK_PROFILE)
+        self.assertEqual(banks(inv), [("a", "Start", "starter", True, True), ("b", "House", "house", True, False)])
+        self.assertNotIn("battery.b.voltage", inv["pins"])
+
+    def test_probe_only_banks_have_no_assumed_role(self):
+        inv = build(None, bank_probe("a", "x"), BANK_PROFILE)
+        self.assertEqual(banks(inv), [("a", "Start", "starter", True, True), ("x", "X", "other", False, True),
+                                      ("b", "House", "house", True, False)])
+        self.assertEqual({r["role"] for r in build(probe=bank_probe("shunt", "start"))["batteries"]}, {"other"})
+
+    def test_explicit_answers_still_win_over_probe_and_profile(self):
+        answers = inventory.validate_answers({"batteries": [{"id": "a", "label": "Main", "role": "house"}]})
+        inv = build(answers, bank_probe("a", "b"), BANK_PROFILE)
+        self.assertEqual(banks(inv), [("a", "Main", "house", True, True)])
+        self.assertEqual(inv["sources"]["batteries"], "answers")
+        typed = inventory.parse_list("b=House, a=Start", "batteries")
+        self.assertEqual([r["role"] for r in build({"batteries": typed}, bank_probe("a", "b"))["batteries"]],
+                         ["house", "other"])
+
+    def test_legacy_answers_without_a_role_are_still_read_as_house(self):
+        self.assertEqual(inventory.validate_answers({"batteries": [{"id": "shunt"}]})["batteries"][0]["role"], "house")
+
+    def test_roles_survive_the_saved_answers_round_trip(self):
+        inv = build(None, bank_probe("a", "x"), BANK_PROFILE)
+        saved = inventory.validate_answers(inventory.answers_of(inv))
+        again = build(saved, bank_probe("a", "x"), None)
+        self.assertEqual([(r["id"], r["label"], r["role"]) for r in again["batteries"]],
+                         [("a", "Start", "starter"), ("x", "X", "other"), ("b", "House", "house")])
+
+    def test_cap_keeps_declared_banks_first(self):
+        ids = [f"p{n:02d}" for n in range(inventory.MAX_BATTERIES + 4)]
+        profile = {"engines": [], "tanks": [], "batteries": [
+            {"id": "p19", "label": "Start", "role": "starter"}, {"id": "zz", "label": "House", "role": "house"}]}
+        inv = build(None, bank_probe(*ids), profile)
+        kept = [r["id"] for r in inv["batteries"]]
+        self.assertEqual(len(kept), inventory.MAX_BATTERIES)
+        self.assertEqual(kept[-2:], ["p19", "zz"])        # declared ones kept, detected order then missing
+        self.assertEqual(kept[:14], ids[:14])             # probe-only fill what is left, in probe order
+        self.assertEqual(inv["capped"]["batteries"], (len(ids) + 1, inventory.MAX_BATTERIES))
+        self.assertEqual([r["role"] for r in inv["batteries"]][-2:], ["starter", "house"])
+
+
+REV3 = json.loads((ROOT / "tests/fixtures/ha-revision-3/saved-answers.json").read_text())["fixtures"]
+
+
+def rev3_answers(name):
+    return inventory.validate_answers(REV3[name]["answers"])
+
+
+def roles(inv):
+    return [(r["id"], r["role"], r["role_origin"]) for r in inv["batteries"]]
+
+
+class ProvenanceTests(unittest.TestCase):
+    """Revision 3 saved every probed bank as house and recorded no origin."""
+
+    def test_revision_three_default_house_banks_are_unconfirmed_and_kept(self):
+        for name, ids in (("signalk-self-twin", ["shunt", "start"]), ("signalk-self-single-docked", ["house"])):
+            with self.subTest(name=name):
+                saved = rev3_answers(name)
+                origins = inventory.legacy_role_origins(saved["batteries"])
+                self.assertEqual(origins, {i: "unconfirmed" for i in ids})
+                inv = inventory.build(READINGS, saved, live(name), None, origins)
+                self.assertEqual(roles(inv), [(i, "house", "unconfirmed") for i in ids])   # saved role is not rewritten
+                self.assertEqual(inv["role_review"], ids)
+                self.assertEqual(inventory.answers_of(inv)["batteries"], saved["batteries"])
+                self.assertEqual(inventory.role_origins_of(inv), origins)
+
+    def test_revision_three_prompt_order_is_unconfirmed(self):
+        # Its prompt made the first bank typed house and the rest other, so that order says nothing about roles.
+        name = "signalk-self-twin typed start first"
+        saved = rev3_answers(name)
+        self.assertEqual([(r["id"], r["role"]) for r in saved["batteries"]], [("start", "house"), ("shunt", "other")])
+        origins = inventory.legacy_role_origins(saved["batteries"])
+        self.assertEqual(origins, {"start": "unconfirmed", "shunt": "unconfirmed"})
+        inv = inventory.build(READINGS, saved, live(REV3[name]["tree"]), None, origins)
+        self.assertEqual(roles(inv), [("start", "house", "unconfirmed"), ("shunt", "other", "unconfirmed")])
+        self.assertEqual(inv["role_review"], ["start", "shunt"])
+        self.assertIsNone(inv["primary_battery"])
+        self.assertEqual(inventory.answers_of(inv)["batteries"], saved["batteries"])   # kept exactly as saved
+        for typed in ("a, b, c", "a=A, b=B"):
+            self.assertEqual(set(inventory.legacy_role_origins(inventory.parse_list(typed, "batteries")).values()),
+                             {"unconfirmed"})
+
+    def test_revision_three_roles_its_prompt_could_not_make_are_the_owners(self):
+        def rows(*pairs):
+            return [{"id": i, "label": i.upper(), "role": r} for i, r in pairs]
+        for banks in (rows(("a", "starter"), ("b", "house")), rows(("a", "other"), ("b", "house")),
+                      rows(("a", "house"), ("b", "starter")), rows(("a", "house"), ("b", "other"), ("c", "starter")),
+                      rows(("a", "house"), ("b", "house"), ("c", "other")), rows(("a", "other")), rows(("a", "starter"))):
+            with self.subTest(banks=[r["role"] for r in banks]):
+                self.assertEqual(set(inventory.legacy_role_origins(banks).values()), {"owner"})
+        self.assertEqual(inventory.legacy_role_origins([]), {})
+
+    def test_profile_settles_the_prompt_order_and_recorded_origins_are_kept(self):
+        name = "signalk-self-twin typed start first"
+        saved = rev3_answers(name)
+        profile = {"engines": [], "tanks": [], "batteries": [{"id": "start", "label": "Engine", "role": "starter"},
+                                                              {"id": "shunt", "label": "House", "role": "house"}]}
+        inv = inventory.build(READINGS, saved, live(REV3[name]["tree"]), profile,
+                              inventory.legacy_role_origins(saved["batteries"]))
+        self.assertEqual(roles(inv), [("start", "starter", "profile"), ("shunt", "house", "profile")])
+        self.assertEqual(inv["role_review"], [])
+        # Origins recorded by this revision are used as recorded, whatever the order.
+        inv = inventory.build(READINGS, saved, live(REV3[name]["tree"]), None, {"start": "owner", "shunt": "owner"})
+        self.assertEqual(roles(inv), [("start", "house", "owner"), ("shunt", "other", "owner")])
+
+    def test_profile_declaration_resolves_an_unconfirmed_role(self):
+        saved = rev3_answers("signalk-self-twin")
+        profile = {"engines": [], "tanks": [], "batteries": [{"id": "start", "label": "Engine", "role": "starter"}]}
+        inv = inventory.build(READINGS, saved, live("signalk-self-twin"), profile,
+                              inventory.legacy_role_origins(saved["batteries"]))
+        self.assertEqual(roles(inv), [("shunt", "house", "unconfirmed"), ("start", "starter", "profile")])
+        self.assertEqual(inv["batteries"][1]["label"], "Start")    # the saved label stays
+        self.assertEqual(inv["role_review"], ["shunt"])
+
+    def test_confirmed_owner_roles_are_not_overridden_by_the_profile(self):
+        saved = rev3_answers("signalk-self-twin")
+        profile = {"engines": [], "tanks": [], "batteries": [{"id": "shunt", "label": "Shunt", "role": "starter"}]}
+        inv = inventory.build(READINGS, saved, live("signalk-self-twin"), profile, {"shunt": "owner", "start": "owner"})
+        self.assertEqual(roles(inv), [("shunt", "house", "owner"), ("start", "house", "owner")])
+        self.assertEqual(inv["role_review"], [])
+
+    def test_answers_without_origins_are_the_owners(self):
+        inv = build({"batteries": [{"id": "a", "label": "A", "role": "starter"}]}, None)
+        self.assertEqual(roles(inv), [("a", "starter", "owner")])
+
+    def test_typed_roles(self):
+        rows = inventory.parse_list("house:shunt=House, starter:start=Start, aux", "batteries")
+        self.assertEqual([(r["id"], r["label"], r["role"]) for r in rows],
+                         [("shunt", "House", "house"), ("start", "Start", "starter"), ("aux", "Aux", "other")])
+        with self.assertRaises(inventory.AnswerError):
+            inventory.parse_list("boss:shunt", "batteries")
+
+
+class PrimaryBankTests(unittest.TestCase):
+    PROFILE = {"engines": [], "tanks": [], "primary_battery": "b",
+               "batteries": [{"id": "a", "label": "Fwd", "role": "house"}, {"id": "b", "label": "Aft", "role": "house"},
+                             {"id": "s", "label": "Start", "role": "starter"}]}
+
+    def test_profile_primary_is_read_through_the_bank_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "config").mkdir()
+            (Path(tmp) / "config/boat-profile.json").write_text(json.dumps({
+                "schema_version": 1, "engines": [], "fuel_tanks": [], "primary_battery_bank": "aft-bank",
+                "battery_banks": [{"id": "fwd-bank", "label": "Fwd", "path": "electrical.batteries.a", "role": "house"},
+                                  {"id": "aft-bank", "label": "Aft", "path": "electrical.batteries.b", "role": "house"}]}))
+            self.assertEqual(inventory.from_profile(tmp)["primary_battery"], "b")
+
+    def test_primary_of_several_house_banks_is_kept(self):
+        self.assertEqual(build(None, bank_probe("a", "b", "s"), self.PROFILE)["primary_battery"], "b")
+        self.assertEqual(build(None, bank_probe("a"), self.PROFILE)["primary_battery"], "b")   # silent, still primary
+
+    def test_owner_answers_that_conflict_drop_the_profile_primary(self):
+        answers = {"batteries": [{"id": "a", "label": "A", "role": "house"}, {"id": "b", "label": "B", "role": "starter"}]}
+        self.assertIsNone(build(answers, bank_probe("a", "b"), self.PROFILE)["primary_battery"])
+        agree = {"batteries": [{"id": "a", "label": "A", "role": "house"}, {"id": "b", "label": "B", "role": "house"}]}
+        self.assertEqual(build(agree, bank_probe("a", "b"), self.PROFILE)["primary_battery"], "b")
+        self.assertIsNone(build({"batteries": [{"id": "a", "label": "A", "role": "house"}]}, None,
+                                self.PROFILE)["primary_battery"])          # the owner left the bank out
+
+    def test_unconfirmed_primary_is_not_used(self):
+        answers = {"batteries": [{"id": "a", "label": "A", "role": "house"}, {"id": "b", "label": "B", "role": "house"}]}
+        profile = dict(self.PROFILE, batteries=[])
+        inv = inventory.build(READINGS, answers, bank_probe("a", "b"), profile, {"a": "unconfirmed", "b": "unconfirmed"})
+        self.assertIsNone(inv["primary_battery"])
+
+
+class WatchPinTests(unittest.TestCase):
+    """The cabin, outside and AC readings of Check before leaving are found by the probe; later applies keep them from the saved pins."""
+
+    TREE = {"environment": {"inside": {"temperature": {"value": 293.0, "timestamp": "2026-01-01T12:00:00.000Z"}}},
+            "electrical": {"ac": {"shore": {"phase": {"A": {"lineNeutralVoltage": {
+                "value": 230.0, "timestamp": "2026-01-01T12:00:00.000Z"}}}}}}}
+
+    def _probe(self):
+        return {"ok": True, "error": None, **catalog.extract_leaves(self.TREE, NOW)}
+
+    def test_watch_readings_are_pinned_and_rebuilt_without_a_probe(self):
+        first = build({"engines": [], "batteries": [], "tanks": []}, self._probe())
+        watch = [(w["key"], w["id"], w["path"], w["slug"]) for w in first["watch"]]
+        self.assertEqual(watch, [("cabin_temp", "cabin_temp", "environment.inside.temperature", "cabin_temp"),
+                                 ("shore_voltage", "shore", "electrical.ac.shore.phase.A.lineNeutralVoltage", "shore")])
+        self.assertEqual(first["pins"]["watch.cabin_temp.cabin_temp"], "environment.inside.temperature")
+        for probe in ({"ok": False, "error": "down", "leaves": []},
+                      {"ok": True, "error": None, **catalog.extract_leaves({}, NOW)}):
+            with self.subTest(probe=probe["ok"]):
+                again = inventory.build(READINGS, {"engines": [], "batteries": [], "tanks": []}, probe, None,
+                                        saved_pins=first["pins"])
+                self.assertEqual([(w["key"], w["id"], w["path"], w["slug"]) for w in again["watch"]], watch)
+                self.assertEqual({k: v for k, v in again["pins"].items() if k.startswith("watch.")},
+                                 {k: v for k, v in first["pins"].items() if k.startswith("watch.")})
+
+    def test_saved_watch_pins_that_do_not_fit_the_catalog_are_ignored(self):
+        bad = {"watch.cabin_temp.cabin_temp": "environment.outside.temperature",
+               "watch.shore_voltage.x": "electrical.ac.x y.phase.A.lineNeutralVoltage",
+               "watch.nonsense.a": "electrical.ac.a.phase.A.lineNeutralVoltage"}
+        inv = inventory.build(READINGS, {"engines": [], "batteries": [], "tanks": []},
+                              {"ok": False, "error": "down", "leaves": []}, None, saved_pins=bad)
+        self.assertEqual(inv["watch"], [])
+
+
 class CapTests(unittest.TestCase):
     def test_probe_rows_are_capped_like_answers(self):
         from unittest import mock

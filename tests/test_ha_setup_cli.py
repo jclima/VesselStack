@@ -203,9 +203,9 @@ class PlanTests(Base):
 
     def test_plan_describes_dashboard_views(self):
         info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
-        self.assertEqual(info["dashboard"]["views"], ["Boat", "Underway", "Energy & comfort", "Away", "System"])
+        self.assertEqual(info["dashboard"]["views"], ["Boat", "Underway", "Energy & comfort", "Check before leaving", "System"])
         _, out, _ = self.run_tool("plan", "--block-plan", "add")
-        self.assertIn("Dashboard views: Boat, Underway, Energy & comfort, Away, System", out)
+        self.assertIn("Dashboard views: Boat, Underway, Energy & comfort, Check before leaving, System", out)
 
 
 
@@ -494,6 +494,66 @@ class StageTests(Base):
         code, out, err, values = self.stage()
         self.assertIn("Engines [answers]: aft", out)
 
+    def test_stdin_bank_without_a_role_is_kept_as_house_but_not_confirmed(self):
+        doc = json.dumps({"batteries": [{"id": "shunt", "label": "House"},
+                                        {"id": "start", "label": "Start", "role": "starter"}]})
+        info_code, info_out, info_err = self.run_tool("plan", "--json", "--block-plan", "add", "--answers-stdin", stdin=doc)
+        self.assertEqual(info_code, 0, info_err)
+        info = json.loads(info_out)                                   # the note goes to stderr; stdout stays JSON
+        self.assertEqual([(r["id"], r["role"], r["role_confirmed"]) for r in info["batteries"]],
+                         [("shunt", "house", False), ("start", "starter", True)])
+        self.assertEqual(info["role_review"], ["shunt"])
+        self.assertIn('battery shunt has no "role"', info_err)
+        code, out, err, _ = self.stage("--answers-stdin", stdin=doc)
+        self.assertEqual(code, 0, err)
+        self.assertIn('battery shunt has no "role"', err)
+        self.assertIn('add "role": "house", "starter" or "other" to confirm it', err)
+        self.run_tool("commit")
+        state = json.loads((self.root / "config/ha-setup.json").read_text())
+        self.assertEqual(state["answers"]["batteries"][0], {"id": "shunt", "label": "House", "role": "house"})
+        self.assertEqual(state["role_origins"], {"shunt": "unconfirmed", "start": "owner"})
+        dashboard = (self.ha / render.DASHBOARD_FILE).read_text()
+        self.assertNotIn("House bank charge", dashboard)
+        self.assertIn("House bank · **not identified**", dashboard)
+
+    def test_stdin_banks_with_roles_are_confirmed(self):
+        doc = json.dumps({"batteries": [{"id": "shunt", "label": "House", "role": "house"},
+                                        {"id": "start", "label": "Start", "role": "starter"}]})
+        code, out, err, _ = self.stage("--answers-stdin", stdin=doc)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('has no "role"', err)
+        self.run_tool("commit")
+        state = json.loads((self.root / "config/ha-setup.json").read_text())
+        self.assertEqual(state["role_origins"], {"shunt": "owner", "start": "owner"})
+        self.assertIn("House bank charge", (self.ha / render.DASHBOARD_FILE).read_text())
+
+    def test_profile_battery_roles_reach_plan_state_and_away(self):
+        # Fictional profile: Signal K (twin fixture) reports "shunt" and "start"; the house bank "aux" is silent.
+        (self.root / "config/boat-profile.json").write_text(json.dumps({
+            "schema_version": 1, "engines": [], "fuel_tanks": [], "primary_battery_bank": "aux",
+            "battery_banks": [{"id": "start", "label": "Start", "path": "electrical.batteries.start", "role": "starter"},
+                              {"id": "aux", "label": "House", "path": "electrical.batteries.aux", "role": "house"}]}))
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual([(r["id"], r["label"], r["role"], r["detected"]) for r in info["batteries"]],
+                         [("shunt", "Shunt", "other", True), ("start", "Start", "starter", True),
+                          ("aux", "House", "house", False)])
+        _, text, _ = self.run_tool("plan", "--block-plan", "add")
+        self.assertIn('start "Start" role starter, aux "House" role house (declared, no data yet)', text)
+        self.apply()
+        state = json.loads((self.root / "config/ha-setup.json").read_text())
+        self.assertEqual([(r["id"], r["role"]) for r in state["answers"]["batteries"]],
+                         [("shunt", "other"), ("start", "starter"), ("aux", "house")])
+        dashboard = (self.ha / render.DASHBOARD_FILE).read_text()
+        briefing = next(line for line in dashboard.splitlines() if "From the local Signal K poll." in line)
+        self.assertIn("House bank charge", briefing)
+        self.assertIn("sensor.vesselstack_battery_aux_charge", briefing)
+        self.assertNotIn("battery_start_", briefing)
+        self.assertNotIn("battery_shunt_", briefing)
+        # The next apply reads the saved answers and keeps the same roles and entity ids.
+        code, out, err, _ = self.stage()
+        self.assertEqual(code, 0, err)
+        self.assertIn('Battery banks [answers]: shunt "Shunt" role other, start "Start" role starter', out)
+
     def test_bad_answers_change_nothing(self):
         before = snapshot(self.base)
         for doc in ('{"engines": [{"id": "a b"}]}', "not json", '{"bogus": []}'):
@@ -647,6 +707,74 @@ class SyncSecretTests(Base):
         self.assertFalse((self.ha / render.SECRETS_FILE).exists())
 
 
+REV3_SAVED = json.loads((ROOT / "tests/fixtures/ha-revision-3/saved-answers.json").read_text())["fixtures"]
+
+
+def install_revision_three_answers(test, name):
+    """A revision 3 installation: its generated files, and the answers and pins 780a3c2 saved for ``name``.
+
+    Revision 3 wrote no role origins, so every probed bank is saved as role house."""
+    test.apply()
+    path = test.root / "config/ha-setup.json"
+    state = json.loads(path.read_text())
+    for rel in test.generated():
+        data = (ROOT / "tests/fixtures/ha-revision-3" / Path(rel).name).read_bytes()
+        (test.ha / rel).write_bytes(data)
+        state["files"][rel] = hasetup.sha(data)
+    state.pop("role_origins", None)
+    state.update(generator=3, answers=REV3_SAVED[name]["answers"], pins=REV3_SAVED[name]["pins"])
+    path.write_text(json.dumps(state))
+    return path
+
+
+class RevisionThreeSingleBankTests(Base):
+    token = TOKEN
+    body = DOCKED
+
+    def test_single_default_house_bank_is_not_confirmed(self):
+        path = install_revision_three_answers(self, "signalk-self-single-docked")
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual([(r["id"], r["role"], r["role_confirmed"]) for r in info["batteries"]], [("house", "house", False)])
+        self.apply()
+        state = json.loads(path.read_text())
+        self.assertEqual(state["answers"]["batteries"], [{"id": "house", "label": "House", "role": "house"}])
+        self.assertEqual(state["role_origins"], {"house": "unconfirmed"})
+        briefing = next(line for line in (self.ha / render.DASHBOARD_FILE).read_text().splitlines()
+                        if "From the local Signal K poll." in line)
+        self.assertNotIn("House bank", briefing)
+        self.assertIn("Battery house (role not confirmed) charge", briefing)
+        boat = next(line for line in (self.ha / render.DASHBOARD_FILE).read_text().splitlines()
+                    if "Speed over ground: **" in line)
+        self.assertIn("Battery house (role not confirmed): **", boat)
+        self.assertNotIn("House bank:", boat)
+
+
+class PinnedCapabilityTests(Base):
+    """Readings found by one apply stay generated when a later apply cannot read Signal K."""
+    tree = json.loads(TWIN)
+    tree["electrical"]["batteries"]["shunt"]["temperature"] = {"value": 298.15, "timestamp": "2026-01-01T12:00:00.000Z"}
+    tree["environment"]["inside"] = {"temperature": {"value": 293.0, "timestamp": "2026-01-01T12:00:00.000Z"}}
+    body = json.dumps(tree).encode()
+
+    def test_battery_and_cabin_temperature_survive_an_unreachable_signal_k(self):
+        names = ("VesselStack battery shunt temperature", "VesselStack battery shunt temperature source status",
+                 "VesselStack Cabin temperature", "VesselStack Cabin temperature source status")
+        self.apply()
+        first = (self.ha / render.PACKAGE_FILE).read_text()
+        for name in names:
+            self.assertIn(f'name: "{name}"', first)
+        self.env["SIGNALK_URL"] = "http://127.0.0.1:9"
+        code, out, err, _ = self.stage()
+        self.assertEqual(code, 0, err)
+        self.assertIn("not reachable", out)
+        again = (self.ha / render.PACKAGE_FILE).read_text()
+        for name in names:
+            self.assertIn(f'name: "{name}"', again)
+        battery = {line for line in first.splitlines() if "vesselstack_battery_" in line and "unique_id" in line}
+        self.assertEqual(battery, {line for line in again.splitlines()
+                                   if "vesselstack_battery_" in line and "unique_id" in line})
+
+
 class StatusTests(Base):
     token = TOKEN
 
@@ -700,7 +828,79 @@ class StatusTests(Base):
             self.assertNotEqual(digest, previous["files"][rel])
             self.assertEqual(digest, current["files"][rel])
         self.assertEqual(owner.read_text(), "views: []\n")
-        self.assertIn("Battery Detective", (self.ha / render.DASHBOARD_FILE).read_text())
+        self.assertIn("Battery banks · ", (self.ha / render.DASHBOARD_FILE).read_text())
+
+    def test_revision_three_default_house_roles_are_kept_unconfirmed_until_the_owner_confirms(self):
+        path = install_revision_three_answers(self, "signalk-self-twin")
+        saved = json.loads(path.read_text())["answers"]
+        _, text, _ = self.run_tool("plan", "--block-plan", "add")
+        self.assertIn('shunt "Shunt" role house (not confirmed), start "Start" role house (not confirmed)', text)
+        self.assertIn("not confirmed (shunt, start)", text)
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual([(r["id"], r["role"], r["role_confirmed"]) for r in info["batteries"]],
+                         [("shunt", "house", False), ("start", "house", False)])
+        self.assertEqual(info["role_review"], ["shunt", "start"])
+        self.apply()
+        state = json.loads(path.read_text())
+        self.assertEqual(state["answers"], saved)                            # nothing rewritten
+        self.assertEqual(state["role_origins"], {"shunt": "unconfirmed", "start": "unconfirmed"})
+        dashboard = (self.ha / render.DASHBOARD_FILE).read_text()
+        self.assertIn("House bank · **not identified**", dashboard)
+        self.assertNotIn("House bank charge", dashboard)
+        # A later --yes keeps them unconfirmed; an answer with roles confirms them.
+        self.apply()
+        self.assertEqual(json.loads(path.read_text())["role_origins"], {"shunt": "unconfirmed", "start": "unconfirmed"})
+        doc = json.dumps({"batteries": [{"id": "shunt", "label": "House", "role": "house"},
+                                        {"id": "start", "label": "Start", "role": "starter"}]})
+        self.apply("--answers-stdin", stdin=doc)
+        state = json.loads(path.read_text())
+        self.assertEqual(state["role_origins"], {"shunt": "owner", "start": "owner"})
+        self.assertEqual(state["answers"]["engines"], saved["engines"])
+        briefing = next(line for line in (self.ha / render.DASHBOARD_FILE).read_text().splitlines()
+                        if "From the local Signal K poll." in line)
+        self.assertIn("House bank charge", briefing)
+        self.assertIn("sensor.vesselstack_battery_shunt_charge", briefing)
+        self.assertNotIn("battery_start_", briefing)
+
+    def test_revision_three_prompt_order_is_kept_unconfirmed(self):
+        # Revision 3's prompt saved the first bank typed as house and the rest as other: here the starter first.
+        path = install_revision_three_answers(self, "signalk-self-twin typed start first")
+        saved = json.loads(path.read_text())["answers"]
+        _, text, _ = self.run_tool("plan", "--block-plan", "add")
+        self.assertIn('start "Start" role house (not confirmed), shunt "Shunt" role other (not confirmed)', text)
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual(info["role_review"], ["start", "shunt"])
+        self.assertIsNone(info["primary_battery"])
+        self.apply()
+        state = json.loads(path.read_text())
+        self.assertEqual(state["answers"], saved)                            # nothing rewritten
+        self.assertEqual(state["role_origins"], {"start": "unconfirmed", "shunt": "unconfirmed"})
+        dashboard = (self.ha / render.DASHBOARD_FILE).read_text()
+        self.assertIn("House bank · **not identified**", dashboard)
+        self.assertNotIn("House bank charge", dashboard)
+        self.assertNotIn("House bank voltage", dashboard)
+        boat = next(line for line in dashboard.splitlines() if "Speed over ground: **" in line)
+        self.assertIn("House bank: **not identified**", boat)
+        self.assertNotIn("battery_start_", boat)
+
+    def test_typed_roles_confirm_revision_three_answers(self):
+        path = install_revision_three_answers(self, "signalk-self-twin")
+        answers = iter(["", "house:shunt=House, starter:start=Start", "", "y"])
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+        out = io.StringIO()
+        with mock.patch("builtins.input", side_effect=lambda prompt="": (out.write(prompt), next(answers))[1]), \
+                mock.patch.object(sys, "stdin", Tty()):
+            code, printed, err = self.run_tool("stage")
+        self.assertEqual(code, 0, err)
+        self.assertIn("shunt=Shunt (house, not confirmed)", printed)
+        self.run_tool("commit")
+        state = json.loads(path.read_text())
+        self.assertEqual([(b["id"], b["role"]) for b in state["answers"]["batteries"]], [("shunt", "house"), ("start", "starter")])
+        self.assertEqual(state["role_origins"], {"shunt": "owner", "start": "owner"})
 
     def warnings(self, **env):
         code, out, err = self.run_tool("check", env=env)
@@ -832,7 +1032,7 @@ class ControllerTests(unittest.TestCase):
     def test_apply_adds_the_block_generates_files_checks_and_restarts(self):
         proc = self.sh("ha_setup_command apply --yes")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("Battery Detective", (self.ha / render.DASHBOARD_FILE).read_text())
+        self.assertIn("Battery banks · ", (self.ha / render.DASHBOARD_FILE).read_text())
         self.assertEqual(self.config.read_text(), USER_CONFIG + PKG_BLOCK)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
         for rel in (render.PACKAGE_FILE, render.DASHBOARD_FILE, render.TEMPLATE_FILE):
@@ -952,7 +1152,7 @@ class ControllerTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["dashboard"]["views"],
-                         ["Boat", "Underway", "Energy & comfort", "Away", "System"])
+                         ["Boat", "Underway", "Energy & comfort", "Check before leaving", "System"])
         self.assertEqual(self.world(), before)
 
     def test_plan_and_status_write_nothing(self):

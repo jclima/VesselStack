@@ -104,7 +104,7 @@ class RenderTests(unittest.TestCase):
                             package = load_yaml(out.files[render.PACKAGE_FILE][0].decode())
                             dashboard = load_yaml(out.files[render.DASHBOARD_FILE][0].decode())
                             self.assertEqual({"rest", "template", "command_line", "lovelace"} - set(package), set())
-                            self.assertEqual([v["title"] for v in dashboard["views"]], ["Boat", "Underway", "Energy & comfort", "Away", "System"])
+                            self.assertEqual([v["title"] for v in dashboard["views"]], ["Boat", "Underway", "Energy & comfort", "Check before leaving", "System"])
                             resource = package["rest"][0]
                             self.assertEqual("headers" in resource, bool(token))
                             if token:
@@ -227,11 +227,21 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(maps[0]["visibility"][0]["state"], "fresh")
 
     def test_battery_summary_uses_live_soc_then_voltage_fallback(self):
-        _, out = rendered(FIXTURES[0])
+        answers = {"batteries": [{"id": "shunt", "label": "House", "role": "house"},
+                                 {"id": "start", "label": "Start", "role": "starter"}]}
+        _, out = rendered(FIXTURES[0], answers=answers)
         board = render.build_dashboard(out.build)
         content = board["views"][0]["sections"][0]["cards"][1]["content"]
-        self.assertIn("{% if has_value('sensor.vesselstack_battery_shunt_charge') %}", content)
+        self.assertIn("{% if is_state('sensor.vesselstack_battery_shunt_charge_source_status', 'fresh') and "
+                      "states('sensor.vesselstack_battery_shunt_charge') | is_number %}", content)
         self.assertIn("sensor.vesselstack_battery_shunt_voltage", content)
+        self.assertNotIn("battery_start", content)
+
+    def test_battery_summary_does_not_guess_among_probe_only_banks(self):
+        _, out = rendered(FIXTURES[0])   # Signal K reports "shunt" and "start"; neither has a known role
+        content = render.build_dashboard(out.build)["views"][0]["sections"][0]["cards"][1]["content"]
+        self.assertIn("House bank: **not identified**", content)
+        self.assertNotIn("sensor.vesselstack_battery_", content)
 
     def test_undeclared_and_undetected_equipment_is_omitted(self):
         _, out = rendered(FIXTURES[1])

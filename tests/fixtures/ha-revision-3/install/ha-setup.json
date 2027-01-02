@@ -1,0 +1,43 @@
+{
+  "answers": {
+    "batteries": [
+      {
+        "id": "start",
+        "label": "Start",
+        "role": "house"
+      },
+      {
+        "id": "shunt",
+        "label": "Shunt",
+        "role": "other"
+      }
+    ],
+    "engines": [
+      {
+        "id": "aft",
+        "label": "Aft"
+      }
+    ],
+    "tanks": []
+  },
+  "boat_name": "Test Boat",
+  "created_dirs": [
+    "custom_templates",
+    "vesselstack",
+    "vesselstack/packages"
+  ],
+  "dashboard_registration": "package",
+  "files": {
+    "custom_templates/vesselstack_signalk.jinja": "beff5c864f63992b6791acd3c813ae17d5e5b6b3937f9b267d7d9de36182ef25",
+    "vesselstack/dashboard.yaml": "c3f1c82163a3707af3df9a844188ca4165a96dc01089789cd3c893debf0ba6e9",
+    "vesselstack/packages/boat.yaml": "aa0121f43f393fcdd953a0496f5aaf22c6e9e18de5f7fa2b5d843a9327edf1f1"
+  },
+  "generated_at": "2027-01-02T00:48:07Z",
+  "generator": 3,
+  "ha_units": "metric",
+  "pins": {},
+  "schema": 1,
+  "signalk_url": "http://127.0.0.1:9",
+  "token": false,
+  "units": "us_customary"
+}

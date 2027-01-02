@@ -336,50 +336,84 @@ def settings(env=None) -> dict:
             "token": env.get("SIGNALK_READ_TOKEN", "")}
 
 
-def gather(args, cfg, state, answers_doc=None, interactive=False):
-    """Discover the equipment: (inventory, live probe result, answers used)."""
+def gather(args, cfg, state, answers_doc=None, interactive=False, roleless=()):
+    """Discover the equipment: (inventory, live probe result, answers used).
+
+    ``roleless`` are battery ids given on stdin without a role: kept as house, as before, but not confirmed.
+    """
     saved = (state or {}).get("answers") or {}
     try:
         saved = inventory.validate_answers(saved)
     except inventory.AnswerError as exc:
         raise Fail(f"the saved answers in {Path(args.root) / STATE_REL} are not valid ({exc}); fix or remove that file")
     answers = dict(saved)
+    origins = saved_role_origins(state, saved)
     if answers_doc is not None:
         answers.update(answers_doc)
+        if "batteries" in answers_doc:   # answers given now are the owner's, unless the role was left out
+            origins = {row["id"]: "unconfirmed" if row["id"] in roleless else "owner" for row in answers_doc["batteries"]}
+            for ident in roleless:
+                print(f'Note: battery {ident} has no "role" in the answers. It is kept as house but not confirmed; '
+                      'add "role": "house", "starter" or "other" to confirm it.', file=sys.stderr)
     live = catalog.fetch_live(cfg["url"], cfg["token"])
-    profile = inventory.from_profile(args.root) if any(k not in answers for k in ("engines", "batteries", "tanks")) else None
+    # The profile is read every time: it fills categories nothing answered, settles battery roles an earlier
+    # revision saved without an origin, and names the primary house bank. It never overrides confirmed answers.
+    profile = inventory.from_profile(args.root)
     readings = inventory.load_readings()
-    inv = inventory.build(readings, answers, live, profile)
+    saved_pins = dict((state or {}).get("pins") or {})
+    inv = inventory.build(readings, answers, live, profile, origins, saved_pins)
     if interactive:
-        inv = ask_equipment(readings, inv, answers, live, profile)
-    pins = dict((state or {}).get("pins") or {})
+        inv = ask_equipment(readings, inv, answers, live, profile, saved_pins)
+    pins = saved_pins
     pins.update(inv["pins"])
     inv["pins"] = pins
     return inv, live
 
 
+def saved_role_origins(state, saved) -> dict:
+    """Where the saved battery roles came from. State written before origins were recorded (revision 3) gets the
+    legacy rule; recorded origins that are missing or not understood fall back to it too."""
+    banks = saved.get("batteries", [])
+    origins = inventory.legacy_role_origins(banks)
+    recorded = (state or {}).get("role_origins")
+    if isinstance(recorded, dict):
+        for row in banks:
+            if recorded.get(row["id"]) in inventory.ROLE_ORIGINS:
+                origins[row["id"]] = recorded[row["id"]]
+    return origins
+
+
 # --- prompts ----------------------------------------------------------------------------------
+
+def _role_text(row) -> str:
+    return row["role"] + (", not confirmed" if row.get("role_origin") == "unconfirmed" else "")
+
 
 def _show(rows, category):
     if not rows:
         return "none"
     if category == "tanks":
         return ", ".join(f"{r['kind']}:{r['id']}={r['label']}" for r in rows)
+    if category == "batteries":
+        return ", ".join(f"{r['id']}={r['label']} ({_role_text(r)})" for r in rows)
     return ", ".join(f"{r['id']}={r['label']}" for r in rows)
 
 
 HELP = {
     "engines": ("Engines, as Signal K names them under propulsion (for example port, starboard or 0)", "port=Port, starboard=Starboard"),
-    "batteries": ("Battery banks, as Signal K names them under electrical.batteries (for example shunt)", "shunt=House"),
+    "batteries": ("Battery banks, as Signal K names them under electrical.batteries (for example shunt), each with its "
+                  "role house, starter or other before a colon. Without roles the first bank is the house bank. "
+                  "Enter keeps the roles as they are, confirmed or not", "house:shunt=House, starter:start=Start"),
     "tanks": ("Tanks as kind:id (kinds: fuel, freshWater, wasteWater, blackWater)", "fuel:0=Fuel, freshWater:0=Water"),
 }
 
 
-def ask_equipment(readings, inv, answers, live, profile):
+def ask_equipment(readings, inv, answers, live, profile, saved_pins=None):
     """Confirm or edit the three equipment lists. Blank keeps, '-' means none, otherwise a typed list."""
     if not live.get("ok"):
         print(f"Signal K was not reachable ({live.get('error')}); equipment comes from saved answers, the boat profile or your answers.")
     out: dict = {}
+    typed: set = set()
     for category in ("engines", "batteries", "tanks"):
         rows = inv[category]
         source = inv["sources"].get(category, "none")
@@ -393,9 +427,11 @@ def ask_equipment(readings, inv, answers, live, profile):
                 break
             if reply in ("-", "none"):
                 out[category] = []
+                typed.add(category)
                 break
             try:
                 out[category] = inventory.parse_list(reply, category)
+                typed.add(category)
                 break
             except inventory.AnswerError as exc:
                 print(f"  {exc}")
@@ -403,7 +439,10 @@ def ask_equipment(readings, inv, answers, live, profile):
             raise Fail("no usable answer; nothing was changed")
     merged = dict(answers)
     merged.update(out)
-    return inventory.build(readings, merged, live, profile)
+    # Enter keeps each bank's origin (an unconfirmed role stays unconfirmed); a typed list is the owner's answer.
+    kept = {r["id"]: r["role_origin"] for r in inv["batteries"]}
+    new_origins = {r["id"]: ("owner" if "batteries" in typed else kept.get(r["id"], "owner")) for r in out["batteries"]}
+    return inventory.build(readings, merged, live, profile, new_origins, saved_pins)
 
 
 def _row(category, r):
@@ -550,7 +589,10 @@ def describe(cfg, inv, live, rows, block_plan, rendered, ha=None, registry=None)
         "sources": inv["sources"], "missing": inv["missing"],
         "capped": {k: {"found": v[0], "kept": v[1]} for k, v in (inv.get("capped") or {}).items()},
         "engines": [{"id": e["id"], "label": e["label"], "detected": e["detected"]} for e in inv["engines"]],
-        "batteries": [{"id": b["id"], "label": b["label"], "detected": b["detected"]} for b in inv["batteries"]],
+        "batteries": [{"id": b["id"], "label": b["label"], "role": b["role"], "role_origin": b["role_origin"],
+                       "role_confirmed": b["role_origin"] != "unconfirmed", "detected": b["detected"]}
+                      for b in inv["batteries"]],
+        "primary_battery": inv.get("primary_battery"), "role_review": inv.get("role_review", []),
         "tanks": [{"kind": t["kind"], "id": t["id"], "label": t["label"], "detected": t["detected"]} for t in inv["tanks"]],
         "navigation": sorted(k for k, v in inv["navigation"].items() if v), "tide": inv["tide"],
         "position": bool(rendered.build.ent["pos"]), "entities": kinds,
@@ -593,11 +635,21 @@ def print_plan(info, written=False):
         f" read token {'set' if info['token'] else 'not set'})")
     for category, rows in (("Engines", info["engines"]), ("Battery banks", info["batteries"]), ("Tanks", info["tanks"])):
         key = {"Engines": "engines", "Battery banks": "batteries", "Tanks": "tanks"}[category]
-        text = ", ".join((f"{r['kind']}:" if "kind" in r else "") + f"{r['id']} \"{r['label']}\"" + ("" if r["detected"] else " (declared, no data yet)")
+        text = ", ".join((f"{r['kind']}:" if "kind" in r else "") + f"{r['id']} \"{r['label']}\""
+                         + (f" role {r['role']}" if "role" in r else "")
+                         + (" (not confirmed)" if r.get("role_confirmed") is False else "")
+                         + ("" if r["detected"] else " (declared, no data yet)")
                          for r in rows) or "none (left out)"
         out(f"  {category} [{info['sources'].get(key, 'none')}]: {text}")
+    if info.get("primary_battery"):
+        out(f"  Primary house bank: {info['primary_battery']} (boat profile)")
+    if info.get("role_review"):
+        out(f"  Note: battery roles saved by an earlier setup are not confirmed ({', '.join(info['role_review'])}). "
+            "The dashboard does not treat them as the house bank. To confirm, run sudo vesselstackctl ha-setup apply "
+            "and answer the battery question with roles, for example house:shunt=House, starter:start=Start.")
     for key, cut in sorted((info.get("capped") or {}).items()):
-        out(f"  Note: {cut['found']} {key} were detected; only the first {cut['kept']} are generated (declare the ones you want with your own answers).")
+        out(f"  Note: {cut['found']} {key} were detected or declared; only {cut['kept']} are generated, declared ones first "
+            "(declare the ones you want with your own answers).")
     out(f"  Navigation: {', '.join(info['navigation']) or 'none'}   Tide: {'yes' if info['tide'] else 'no'}   Position map: {'yes' if info['position'] else 'no'}")
     out("  Dashboard views: " + ", ".join(info["dashboard"]["views"]))
     out("  Entities: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(info["entities"].items())))
@@ -631,8 +683,8 @@ def _write_result(path, values):
 def cmd_plan(args):
     cfg = settings()
     state = load_starter(args.root)
-    answers_doc = _stdin_answers() if args.answers_stdin else None
-    inv, live = gather(args, cfg, state, answers_doc)
+    answers_doc, roleless = _stdin_answers() if args.answers_stdin else (None, ())
+    inv, live = gather(args, cfg, state, answers_doc, roleless=roleless)
     token = cfg["token"] if render.TOKEN_RE.match(cfg["token"] or "") else ""
     ha = ha_unit_system(Tree(args.data))
     rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"], ha["system"])
@@ -651,13 +703,18 @@ def cmd_plan(args):
 
 
 def _stdin_answers():
+    """Validated answers from stdin, and the battery ids given without a role (in order)."""
     raw = sys.stdin.buffer.read(65537)
     if len(raw) > 65536:
         raise Fail("answers are too large")
     try:
-        return inventory.validate_answers(json.loads(raw.decode("utf-8")))
+        doc = json.loads(raw.decode("utf-8"))
+        answers = inventory.validate_answers(doc)
     except (UnicodeDecodeError, ValueError) as exc:
         raise Fail(f"answers are not valid: {exc}")
+    roleless = tuple(row["id"] for row, given in zip(answers.get("batteries", []), doc.get("batteries", []))
+                     if "role" not in given)
+    return answers, roleless
 
 
 def cmd_stage(args):
@@ -669,11 +726,11 @@ def cmd_stage(args):
         print("An earlier apply did not finish; its files were rolled back first.")
         _print_kept(edited)
     state = load_starter(args.root)
-    answers_doc = _stdin_answers() if args.answers_stdin else None
+    answers_doc, roleless = _stdin_answers() if args.answers_stdin else (None, ())
     interactive = not (args.yes or args.answers_stdin)
     if interactive and not sys.stdin.isatty():
         raise Fail("apply needs a terminal to ask questions; use --yes (saved answers and live data) or --answers-stdin")
-    inv, live = gather(args, cfg, state, answers_doc, interactive)
+    inv, live = gather(args, cfg, state, answers_doc, interactive, roleless)
     token = cfg["token"]
     if token and not render.TOKEN_RE.match(token):
         raise Fail("SIGNALK_READ_TOKEN has characters or a length that cannot be written safely; nothing was changed")
@@ -729,7 +786,8 @@ def cmd_stage(args):
            "boat_name": cfg["boat_name"], "signalk_url": cfg["url"], "token": bool(token),
            "ha_units": ha["system"],
            "dashboard_registration": render.DASHBOARD_REGISTRATION,
-           "answers": inventory.answers_of(inv), "pins": inv["pins"], "files": files_state,
+           "answers": inventory.answers_of(inv), "role_origins": inventory.role_origins_of(inv),
+           "pins": inv["pins"], "files": files_state,
            "created_dirs": sorted(set(((state or {}).get("created_dirs") or []) + created)),
            "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     _carry_influx(args.root, nxt)

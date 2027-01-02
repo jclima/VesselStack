@@ -1205,7 +1205,7 @@ To get ready-made sensors and a dashboard for the boat's Signal K data, run the 
 speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fuel rate, alternator, hours),
 each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
 provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
-`BOAT_NAME` (views Boat, Underway, Energy & comfort, Away, System). Boat includes a compact comfort summary when numeric
+`BOAT_NAME` (views Boat, Underway, Energy & comfort, Check before leaving, System). Boat includes a compact comfort summary when numeric
 temperature or humidity readings exist and a core-reading coverage count; when readings are missing, the count points to
 System. System lists live coverage gaps and provides the `ha-setup plan` command when no core readings are configured.
 Battery detail is kept in Energy & comfort rather than duplicated in Aboard. An empty Underway view is omitted. The Comfort card lists every temperature and humidity sensor
@@ -1231,39 +1231,118 @@ owner configuration alone. The starter adds no dependencies and keeps the existi
 Jinja helper. If you edited any of these three files, `plan` and `apply` list the affected paths and
 stop before writing the upgrade, even with `--force`. Save your edits separately and restore the original
 generated files from your backup. Run `sudo vesselstackctl ha-setup plan` again. If you cannot restore
-the originals, keep revision 3 in place. A failed configuration check rolls the staged files back together.
+the originals, keep revision 3 in place. If Home Assistant's configuration check rejects the upgrade,
+`apply` restores the package, Jinja helper, dashboard and `configuration.yaml` together, restarts nothing,
+and leaves `config/ha-setup.json` as it was, with the revision 3 answers and no role origins recorded.
 
 When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
 The port comes from `HOME_ASSISTANT_URL` when that is set (for `http://127.0.0.1:18123` the address is
 `http://<this machine's host name>:18123/vesselstack-boat`; a non-loopback address in the URL is used as the host), else 8123.
 
-**Away and battery history in revision 4.** Open **Away** for the local Captain’s Briefing and Remote Watch.
-The briefing shows primary bank charge or voltage, position status, speed, depth, configured engine speeds
-and cabin and outside temperatures. Remote Watch shows each bank and any detected phase A line-to-neutral AC voltage. An inverter
-or generator can also supply AC. Shore power stays unconfirmed. Away adds no remote access, location sharing,
-AI calls, forecasts, switches or notifications.
+**Check before leaving and battery history in revision 4.** Open **Check before leaving**. Its path is still
+`away`, so its address is `/vesselstack-boat/away`. **Latest readings** shows house bank charge or
+voltage, position status, speed, depth, configured engine speeds and cabin and outside temperatures.
+**Power and batteries** shows each bank with its role and any detected phase A line-to-neutral AC voltage. An inverter
+or generator can also supply AC. Shore power stays unconfirmed. The view says: "This dashboard is local. It does
+not enable remote access or send alerts." It adds no remote access, location sharing, AI calls, forecasts,
+switches or notifications, and turns nothing on. VesselStack alerts are set up separately. The view points to
+`sudo vesselstackctl alerts status` to check them. See [Alerts](#alerts).
 
-In **Energy & comfort**, Battery Detective lists each bank separately. Check the current sign against your
+In **Energy & comfort**, **Battery banks** lists each bank separately. Check the current sign against your
 instrument under a known load and while charging. Net current cannot identify individual loads or prove a shunt
 is fitted. Voltage alone cannot establish charge or battery chemistry. A reported `0 %` is a reading.
 Boat falls back to voltage when charge is unavailable. The dashboard sets no battery alarm limits.
 The 24 h graphs show Home Assistant history for detected voltage, charge, current and power. Without a probe,
 graphs use configured sensors. History depends on Recorder, retention and exclusions. A blank or partial graph
-cannot establish overnight use. The briefing makes no historical claims.
+cannot establish overnight use. Latest readings makes no historical claims.
+
+**Battery roles.** Boat and Latest readings show one battery line and name its bank the same way.
+`House bank` means a confirmed house bank: the boat profile's `primary_battery_bank` when it is a confirmed
+house bank, otherwise the one confirmed bank with role `house`. If that bank reports nothing, both show its
+status (`missing`, `stale` or `invalid`) or `unavailable`. Neither shows a starter bank or another bank
+instead. Without a confirmed house bank, a boat with a single bank of unknown or unconfirmed role shows that
+bank by its Signal K id and role, for example `Battery shunt (role not confirmed)` on Boat and
+`Battery shunt (role not confirmed) voltage` in Latest readings. A bank only Signal K reports shows
+`(role other or not set)`. A confirmed starter bank is never shown there. In every other case both say the
+house bank is `not identified`. Power and batteries, Battery banks and the sensor
+audit still list each bank, and Power and batteries shows its role. A bank that only Signal K reports gets role `other`. A path name such as
+`start` is not read as a role.
+
+**House bank not identified.** When no confirmed house bank is shown, Check before leaving adds a card that says
+how to name it: run `sudo vesselstackctl ha-setup apply` and answer the battery question with roles, for example
+`house:BANK_ID=House, starter:BANK_ID=Start`. `sudo vesselstackctl ha-setup plan` lists each `BANK_ID`. Boat
+points to that card. Nothing changes until you answer. The dashboard never edits your answers or the boat
+profile, and never shows the starter bank instead.
+
+Roles come from your answers first, then the boat profile. When Signal K is read and the profile lists battery
+banks, a listed bank keeps its label and role. A listed bank that Signal K does not report is still generated,
+with its own new entities, and shows `missing` or `unavailable`. Banks Signal K reports keep their order, so
+their entity ids and history do not move. An owner answer overrides the profile, including its primary bank.
+`config/ha-setup.json` now records where each role came from (`role_origins`: `owner`, `profile`, `probe` or
+`unconfirmed`).
+
+**Upgrading from revision 3.** Revision 3 recorded no role origin, so two of its saved patterns cannot show
+which bank you meant. Its probe saved every bank Signal K reported as role `house`. Its prompt saved the first
+bank you typed as `house` and every other bank as `other`, in the order you typed them, so a starter bank typed
+first was saved as `house`. When no origin is recorded and the saved banks are all `house`, or the first is
+`house` and the rest are all `other`, the roles are kept exactly as saved but marked `unconfirmed`. An
+unconfirmed role is never the house bank. A bank the boat profile lists takes the profile's role instead. Saved
+answers with any other mix of roles, for example one with a `starter` bank, came from your answers or the
+profile and are kept as confirmed. Origins recorded by this revision are always used as recorded. Answers you
+gave revision 3 on stdin that happen to match one of the two patterns are also marked `unconfirmed`. `plan` and `apply` list unconfirmed banks.
+To confirm, run `sudo vesselstackctl ha-setup apply` and answer the battery question with roles, for example
+`house:shunt=House, starter:start=Start`. A bank typed without a role is `other`. Without any roles, the first
+bank is `house` and the rest are `other`. Pressing Enter keeps the roles unconfirmed. `apply --answers-stdin`
+confirms each bank that has a `"role"`. A bank without one is kept as `house` but not confirmed, as before, and
+`plan` and `apply` print a note naming it on standard error. `plan` prints each bank's role, and
+`plan --json` adds `role`, `role_origin` and `role_confirmed` to each entry in `batteries`, plus
+`primary_battery` and `role_review`.
+
+**Operational impact.** A boat whose line showed a bank may now show `not identified`, or that bank by its id and role,
+until you confirm the roles. A profile bank that Signal K does not report adds its sensors, source status
+sensors and charging sensor. Existing battery entity ids are not renamed, and an upgrade that uses saved
+answers removes none.
+**Verify** the roles with `sudo vesselstackctl ha-setup plan`, then check the line on Boat and Check before leaving against your
+battery monitor. **Rollback** by answering the battery question again, or with
+`sudo vesselstackctl ha-setup remove`.
 
 **System** includes a sensor audit for position and time-limited numeric readings. At each poll, `fresh`
 means valid and within the age limit, `stale` means valid but older and `missing` means no value. Check the source value,
 timestamp and clock for `invalid`. An unsupported path, failed poll or unusable reading can show
 `unavailable`. A disconnected screen can still show the last poll. Check connectivity before relying on it.
+
+**Same wording in every view.** Boat, Latest readings and the sensor audit word each time-limited reading the
+same way. A value is shown, marked `fresh`, only when its status is `fresh` and Home Assistant holds a number. A
+fresh `0` is a reading. Otherwise the line shows the status (`missing`, `stale` or `invalid`), or `unavailable`
+when neither can be checked. Boat no longer shows `no data`.
+
+**Recorded time.** Boat, Latest readings and the sensor audit end with `Status last recorded by Home Assistant
+at YYYY-MM-DD HH:MM:SS (updated each minute). This is not the time of the Signal K reading.` The time is Home
+Assistant's `last_reported` for one source status sensor of the poll, in Home Assistant's time zone. It is not
+the Signal K timestamp, which the dashboard does not show. A poll that finds the same status changes no state,
+so the line calls `now()`, which makes Home Assistant render it again at the start of every minute. The time
+shown can therefore be up to a minute behind the latest poll. Before the first poll the line says `Status not
+recorded by Home Assistant yet.` If Signal K or the poll fails, the time can stop at the first failed poll, so
+read it with the status.
+
+Boat and Latest readings take the time from the first of these the boat has: a navigation reading, the bank
+they show, a cabin, outside or AC reading, then a tide or engine reading. The bank they show is a confirmed
+house bank, or the single bank of a boat whose only bank has an unknown or unconfirmed role. They never take the
+time from a bank they do not show: a starter bank, a bank of unknown or unconfirmed role among several, or any
+bank when the house bank is not identified. When the boat has no other time-limited reading, only System shows
+the time, and it may use any bank.
 The limits are 30 s for AC voltage, 60 s for navigation and air temperatures, 120 s for position, engine
 and bank readings, 900 s for reported battery time left and 7200 s for tide heights. Engine hours and
 tank readings have no age check. Core coverage counts a bank with either voltage or charge.
 
 **Operational impact.** Revision 4 adds source status sensors to the existing poll. These can add Recorder
-entries. An empty inventory omits the REST resource. Discovery uses `environment.inside.temperature`,
+entries. The recorded time reads those status sensors. Neither it nor the house bank card adds entities. An empty inventory omits the REST resource. Discovery uses `environment.inside.temperature`,
 `environment.outside.temperature`, `electrical.ac.*.phase.A.lineNeutralVoltage` and
-`electrical.batteries.*.temperature` when present. Reapply with equipment reporting to refresh optional
-sensors and graphs. Negative RPM, bank or AC voltage and time left are invalid. So are charge outside
+`electrical.batteries.*.temperature` when present. Once found, these readings are pinned in
+`config/ha-setup.json` and stay generated when a later `apply` cannot read Signal K or does not see them, so
+their entities and history are kept. To drop a reading that is gone for good, run
+`sudo vesselstackctl ha-setup remove --purge`, then apply again. The purge also forgets your labels and roles.
+Reapply with equipment reporting to add newly reported readings and graphs. Negative RPM, bank or AC voltage and time left are invalid. So are charge outside
 0–100 % and time left at or above 864000 s. Zero AC voltage remains valid. For alternate paths, an old
 or unusable timestamp allows a fallback. An in-date invalid value stops selection and shows as invalid. Existing answers and managed file protections carry forward. No installer action is required.
 
@@ -1271,7 +1350,7 @@ or unusable timestamp allows a fallback. An in-date invalid value stops selectio
 entity collisions before applying. After `sudo vesselstackctl ha-setup apply`, check
 `sudo vesselstackctl ha-setup status`. Compare the signs, units and gaps with your instruments.
 Revision 4 still needs disposable Home Assistant acceptance. Use fictional data to check phone layout,
-loss and recovery of the feed, Recorder gaps, configuration validation, restart, upgrade from revision 3,
+the recorded time advancing while a reading stays the same, loss and recovery of the feed, Recorder gaps, configuration validation, restart, upgrade from revision 3,
 owner dashboard preservation and removal. Follow **Rollback** below to remove the starter.
 
 **Later work.** Plan configurable, opt-in watch rules and alerts first, then departure and return
@@ -1295,10 +1374,11 @@ only numeric readings are looked at, and a position is never read, only whether 
 Equipment you declare but Signal K is not reporting (engines off) is still generated: its sensors show
 `unavailable`, the RPM gauge stays hidden and a hint reports missing RPM. Equipment neither declared nor seen is
 left out. `apply --yes` uses those sources without asking; `apply --answers-stdin` takes the answers as JSON
-(`{"engines":[{"id":"port","label":"Port"}],"batteries":[{"id":"shunt","label":"House"}],"tanks":[{"kind":"fuel","id":"0","label":"Fuel"}]}`),
+(`{"engines":[{"id":"port","label":"Port"}],"batteries":[{"id":"shunt","label":"House","role":"house"}],"tanks":[{"kind":"fuel","id":"0","label":"Fuel"}]}`),
 for a future Control Panel page. Labels, ids and the dashboard title (`BOAT_NAME`) are reduced to ASCII letters, digits, space,
 `.`, `_` and `-`, and to 32 characters; `apply` prints the cleaned title it used. At most 8 engines, 16 battery banks and 16
-tanks are generated: when Signal K reports more, the first ones are kept and the plan says so.
+tanks are generated: when Signal K reports more, the first ones are kept and the plan says so. Battery banks
+listed in the boat profile are kept before banks only Signal K reports.
 
 **What it writes**, under the Home Assistant configuration directory (`<VESSELSTACK_DATA>/homeassistant/`), owned by
 root, mode 0644 (the secrets file 0600), each starting with a "generated by vesselstackctl ha-setup - do not edit" header:

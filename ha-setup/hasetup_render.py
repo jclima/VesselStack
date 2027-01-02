@@ -315,7 +315,10 @@ class Build:
             for entry in readings["battery"]:
                 paths = self._paths(entry, "battery", bank["id"], {"i": bank["id"]})
                 observed = not seen.isdisjoint(paths)
-                if entry.get("optional") and not observed:
+                # Like tank volume: an optional reading found by an earlier apply is pinned and stays generated
+                # when a later probe fails or does not report it, so its entities and history are not dropped.
+                pinned = f"battery.{bank['id']}.{entry['key']}" in self.pins
+                if entry.get("optional") and not (observed or pinned):
                     continue
                 name = f"VesselStack battery {bank['slug'].replace('_', ' ')} {entry['name']}"
                 eid = self._reading(entry, name, paths)
@@ -507,16 +510,6 @@ def _markdown(content: str, visibility=None) -> dict:
     return card
 
 
-def _value(entity: str) -> str:
-    return ("{{ states('" + entity + "') ~ ' ' ~ (state_attr('" + entity + "', 'unit_of_measurement') or '') "
-            "if has_value('" + entity + "') else 'no data' }}")
-
-
-def _battery_value(soc: str, voltage: str) -> str:
-    return ("{% if has_value('" + soc + "') %}" + _value(soc) +
-            "{% else %}" + _value(voltage) + "{% endif %}")
-
-
 COMFORT_TEMPLATE = (
     "{% set ns = namespace(rows=[], low=[]) %}"
     "{% for s in states.sensor %}"
@@ -588,17 +581,65 @@ def _coverage(b: Build, detail: bool = False) -> str:
     return prefix + body + "Core readings available: {{ ns.available }} of {{ ns.total }}{% if ns.missing %}. See **System** for missing readings.{% else %}.{% endif %}"
 
 
-def _reading_line(b: Build, label: str, entity: str | None, signed=False) -> str:
-    """Require both the source check and a usable HA state before showing a number."""
-    prefix = label + " · **"
-    if not entity:
-        return prefix + "unavailable**"
+def _state_text(b: Build, entity: str | None, signed=False) -> str:
+    """The state of one reading, worded the same on Boat, Check before leaving and System.
+
+    A number only when its source status is fresh and Home Assistant holds a number (a fresh 0 is shown). Otherwise
+    the source status itself (missing, stale or invalid), or unavailable when neither can be verified.
+    """
+    if not entity or entity not in b.quality:
+        return "unavailable"
     status = b.quality[entity]
     sign = "{% if v | float(0) > 0 %}+{% endif %}" if signed else ""
-    return (prefix + "{% set q = states('" + status + "') %}{% set v = states('" + entity + "') %}"
+    return ("{% set q = states('" + status + "') %}{% set v = states('" + entity + "') %}"
             "{% if q == 'fresh' and v | is_number %}" + sign +
             "{{ v }} {{ state_attr('" + entity + "', 'unit_of_measurement') or '' }} · fresh"
-            "{% elif q in ['missing', 'stale', 'invalid'] %}{{ q }}{% else %}unavailable{% endif %}**")
+            "{% elif q in ['missing', 'stale', 'invalid'] %}{{ q }}{% else %}unavailable{% endif %}")
+
+
+def _reading_line(b: Build, label: str, entity: str | None, signed=False) -> str:
+    """Require both the source check and a usable HA state before showing a number."""
+    return label + " · **" + _state_text(b, entity, signed) + "**"
+
+
+def _recorded_anchor(b: Build, any_bank=False) -> str | None:
+    """A source status sensor of the Signal K poll. Every one is written by the same REST poll.
+
+    Navigation first, then the headline bank, then the other readings. A headline never names a bank it does not
+    show, so only System (``any_bank``) may fall back to another bank's sensor.
+    """
+    primary = _primary_bank(b)
+    shown = b.ent["battery"][primary["slug"]].values() if primary else ()
+    banks = {eid for bank in b.ent["battery"].values() for eid in bank.values()}
+    for eid in [*b.ent["nav"].values(), *shown, *b.watch.values(), *(e for e in b.quality if e not in banks)]:
+        if eid in b.quality:
+            return b.quality[eid]
+    return next(iter(b.quality.values()), None) if any_bank else None
+
+
+def _recorded_line(b: Build, any_bank=False) -> str:
+    """When Home Assistant last recorded the poll's status (its ``last_reported``), said to be Home Assistant's time.
+
+    A poll that finds the same status changes no state, and Home Assistant re-renders a template only on a state
+    change, so the line calls ``now()``: Home Assistant then also re-renders it at the start of every minute and
+    reads ``last_reported`` again. Signal K's own reading times are not available to the dashboard, so none is
+    shown. During a Signal K outage Home Assistant stops writing the status, so the time then stays at the first
+    failed poll.
+    """
+    anchor = _recorded_anchor(b, any_bank)
+    if not anchor:
+        return ""
+    return ("{% set r = states.sensor." + anchor.split(".", 1)[1] + " %}"
+            "{% if now() and r and r.last_reported %}Status last recorded by Home Assistant at "
+            "{{ as_local(r.last_reported).strftime('%Y-%m-%d %H:%M:%S') }} (updated each minute). "
+            "This is not the time of the Signal K reading.{% else %}Status not recorded by Home Assistant yet.{% endif %}")
+
+
+def _bank_state_text(b: Build, bank: dict) -> tuple:
+    """Jinja choosing charge when it is fresh, else voltage: (condition, charge text, voltage text)."""
+    soc = bank["soc"]
+    return ("is_state('" + b.quality[soc] + "', 'fresh') and states('" + soc + "') | is_number",
+            _state_text(b, soc), _state_text(b, bank["voltage"]))
 
 
 def _bank_lines(b: Build, bank: dict, detail=False) -> str:
@@ -616,9 +657,65 @@ def _position_line(position: str | None) -> str:
     return "Position · **" + location + "**"
 
 
-def _primary_bank(b: Build) -> str | None:
-    return next((bank["slug"] for bank in b.inv["batteries"] if bank["role"] == "house"),
-                next(iter(b.ent["battery"]), None))
+def _role(bank: dict) -> str:
+    """The role the dashboard may rely on: a role saved without an origin by revision 3 is "unconfirmed"."""
+    return "unconfirmed" if bank.get("role_origin") == "unconfirmed" else bank["role"]
+
+
+def _primary_bank(b: Build) -> dict | None:
+    """The bank a headline may show, or None when the setup does not say which bank is the house bank.
+
+    The boat profile's primary bank when it is a confirmed house bank, else the one confirmed house bank, even
+    when it reports nothing (the headline then says missing or unavailable). Without a house bank, only a
+    boat's single bank of unknown or unconfirmed role is shown, by its id and not as the house bank. A starter
+    bank, or one of several banks, is never picked in place of the house bank.
+    """
+    banks = b.inv["batteries"]
+    house = [bank for bank in banks if _role(bank) == "house"]
+    primary = b.inv.get("primary_battery")
+    chosen = next((bank for bank in house if bank["id"] == primary), None)
+    if chosen:
+        return chosen
+    if len(house) == 1:
+        return house[0]
+    if not house and len(banks) == 1 and _role(banks[0]) in ("other", "unconfirmed"):
+        return banks[0]
+    return None
+
+
+ROLE_TEXT = {"house": "house", "starter": "starter", "other": "other or not set", "unconfirmed": "not confirmed"}
+
+
+def _role_line(bank: dict) -> str:
+    """The role the setup gives a bank. It comes from answers or the profile, never from readings."""
+    return "Role · **" + ROLE_TEXT.get(_role(bank), "other or not set") + "**"
+
+
+def _bank_name(bank: dict) -> str:
+    """The name a headline (Boat and the briefing) gives the bank it shows.
+
+    "House bank" only for a confirmed house bank. Any other bank a headline may show (the single bank of unknown or
+    unconfirmed role) is named by its Signal K id with its role, so it never reads as the house bank or as the
+    boat's only battery. Labels never go into Jinja text, so the id is used.
+    """
+    if _role(bank) == "house":
+        return "House bank"
+    return f"Battery {bank['slug'].replace('_', ' ')} (role {ROLE_TEXT.get(_role(bank), 'other or not set')})"
+
+
+LOCAL_ONLY = "This dashboard is local. It does not enable remote access or send alerts."
+AWAY_TITLE = "Check before leaving"   # the view path stays "away", so bookmarks keep working
+POWER_TITLE = "Power and batteries"
+
+
+def _house_guidance(b: Build) -> str | None:
+    """How the owner names the house bank, when no confirmed house bank is shown. Nothing is changed for them."""
+    primary = _primary_bank(b)
+    if not b.ent["battery"] or (primary and _role(primary) == "house"):
+        return None
+    return ("**House bank not identified.** To name it, run `sudo vesselstackctl ha-setup apply` and answer the "
+            "battery question with roles, for example `house:BANK_ID=House, starter:BANK_ID=Start`. "
+            "`sudo vesselstackctl ha-setup plan` lists each BANK_ID. Nothing changes until you answer.")
 
 
 def _away(b: Build) -> dict:
@@ -626,12 +723,12 @@ def _away(b: Build) -> dict:
     lines = []
     primary = _primary_bank(b)
     if primary:
-        bank = ent["battery"][primary]
-        soc = bank["soc"]
-        label = primary.replace("_", " ").capitalize()
-        lines.append("{% if is_state('" + b.quality[soc] + "', 'fresh') and states('" + soc + "') | is_number %}" +
-                     _reading_line(b, label + " charge", soc) + "{% else %}" +
-                     _reading_line(b, label + " voltage", bank["voltage"]) + "{% endif %}")
+        label = _bank_name(primary)
+        cond, charge, voltage = _bank_state_text(b, ent["battery"][primary["slug"]])
+        lines.append("{% if " + cond + " %}" + label + " charge · **" + charge + "**{% else %}" +
+                     label + " voltage · **" + voltage + "**{% endif %}")
+    elif ent["battery"]:
+        lines.append("House bank · **not identified**. " + POWER_TITLE + " lists each bank.")
     lines.append(_position_line(ent["pos"]))
     for key, label in (("speed_over_ground", "Speed over ground"), ("depth", "Depth")):
         lines.append(_reading_line(b, label, ent["nav"].get(key)))
@@ -639,10 +736,16 @@ def _away(b: Build) -> dict:
         lines.append(_reading_line(b, "Engine " + slug.replace("_", " ") + " RPM", engine["rpm"]))
     for label in ("Cabin temperature", "Outside temperature"):
         lines.append(_reading_line(b, label, b.watch.get(label)))
-    brief = [_heading("Captain’s Briefing", "mdi:clipboard-text-outline"),
-             _markdown("Latest local Signal K poll  \n" + "  \n".join(lines)),
-             _markdown("Check **System** for sensor gaps. Keep independent instruments and alarms available.")]
-    power = [_heading("Remote Watch", "mdi:eye-outline")]
+    recorded = _recorded_line(b)
+    brief = [_heading("Latest readings", "mdi:clipboard-text-outline"),
+             _markdown("From the local Signal K poll.  \n" + "  \n".join(lines) + ("  \n" + recorded if recorded else ""))]
+    guidance = _house_guidance(b)
+    if guidance:
+        brief.append(_markdown(guidance))
+    brief.append(_markdown(LOCAL_ONLY + " VesselStack alerts are set up separately: check them with "
+                           "`sudo vesselstackctl alerts status`. Check **System** for sensor gaps. "
+                           "Keep independent instruments and alarms available."))
+    power = [_heading(POWER_TITLE, "mdi:battery-charging-outline")]
     ac = [_reading_line(b, label, eid) for label, eid in b.watch.items() if label.startswith("AC ")]
     if ac:
         power.append(_markdown("Shore power · **unconfirmed**. AC voltage alone cannot identify the supply.  \n" +
@@ -656,21 +759,24 @@ def _away(b: Build) -> dict:
                                "and − as discharge. See **Energy & comfort** for 24 h history."))
     for bank in b.inv["batteries"]:
         power.extend([_heading(bank["label"] + " battery", "mdi:car-battery"),
-                      _markdown(_bank_lines(b, ent["battery"][bank["slug"]]))])
-    return {"title": "Away", "path": "away", "icon": "mdi:eye-outline", "type": "sections", "max_columns": 2,
+                      _markdown(_role_line(bank) + "  \n" + _bank_lines(b, ent["battery"][bank["slug"]]))])
+    return {"title": AWAY_TITLE, "path": "away", "icon": "mdi:clipboard-check-outline", "type": "sections", "max_columns": 2,
             "sections": [{"type": "grid", "cards": cards} for cards in (brief, power)]}
 
 
 def _audit(b: Build) -> list:
+    recorded = _recorded_line(b, any_bank=True)
     cards = [_heading("Sensor audit", "mdi:clipboard-check-outline"),
              _markdown("Fresh means within the source time limit at the last poll. Stale means too old. "
                        "Missing means no value. Invalid data or timing needs checking. "
-                       "Unavailable means the reading cannot be verified. Tank readings and engine hours have no age check.")]
+                       "Unavailable means the reading cannot be verified. Tank readings and engine hours have no age check."
+                       + ("  \n" + recorded if recorded else ""))]
     # Keep one compact card per instrument group, including on large inventories.
     groups = [b.watch, b.ent["nav"], *b.ent["battery"].values(), *b.ent["engine"].values(), b.ent["tide"]]
     cards.append(_markdown(_position_line(b.ent["pos"])))
     for group in groups:
-        lines = [_reading_line(b, b.reg.ids[eid].removeprefix("VesselStack "), eid)
+        names = {eid: b.reg.ids[eid].removeprefix("VesselStack ") for eid in group.values()}
+        lines = [_reading_line(b, names[eid][:1].upper() + names[eid][1:], eid)
                  for eid in group.values() if eid in b.quality]
         if lines:
             cards.append(_markdown("  \n".join(lines)))
@@ -686,19 +792,18 @@ def build_dashboard(b: Build) -> dict:
     lines = []
     for label, key in (("Speed over ground", "speed_over_ground"), ("Depth", "depth"), ("Heading", "heading")):
         if key in ent["nav"]:
-            lines.append(f"{label}: **" + _value(ent["nav"][key]) + "**")
+            lines.append(f"{label}: **" + _state_text(b, ent["nav"][key]) + "**")
     primary = _primary_bank(b)
     if primary:
-        battery = ent["battery"][primary]
-        battery_label = "Battery" if len(ent["battery"]) == 1 else f"Battery ({primary.replace('_', ' ')})"
-        if "soc" in battery and "voltage" in battery:
-            lines.append(battery_label + ": **" + _battery_value(battery["soc"], battery["voltage"]) + "**")
-        elif "soc" in battery:
-            lines.append(battery_label + ": **" + _value(battery["soc"]) + "**")
-        elif "voltage" in battery:
-            lines.append(battery_label + ": **" + _value(battery["voltage"]) + "**")
+        battery_label = _bank_name(primary)   # the same name as the latest readings, never a bare "Battery"
+        cond, charge, voltage = _bank_state_text(b, ent["battery"][primary["slug"]])
+        lines.append(battery_label + ": **{% if " + cond + " %}" + charge + "{% else %}" + voltage + "{% endif %}**")
+    elif ent["battery"]:
+        lines.append("House bank: **not identified**. See **" + AWAY_TITLE + "** to name it.")
     if "engines_running" in ent["tpl"]:
         lines.append("Engines: **" + _engine_state(ent["tpl"]["engines_running"]) + "**")
+    if lines and _recorded_line(b):
+        lines.append(_recorded_line(b))
     if lines:
         now_cards.append(_markdown("  \n".join(lines) + "  \n" + COMFORT_SUMMARY_TEMPLATE))
         now_cards.append(_markdown(_coverage(b)))
@@ -764,7 +869,7 @@ def build_dashboard(b: Build) -> dict:
     sections = []
     for bank in inv["batteries"]:
         e = ent["battery"][bank["slug"]]
-        cards = [_heading(f"Battery Detective · {bank['label']}", "mdi:car-battery"),
+        cards = [_heading(f"Battery banks · {bank['label']}", "mdi:car-battery"),
                  _markdown(_bank_lines(b, e, detail=True)),
                  _markdown("Shunt presence is unknown. "
                            "{% if not has_value('" + e["current"] + "') %}"
