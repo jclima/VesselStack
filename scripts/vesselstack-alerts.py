@@ -75,6 +75,14 @@ STORAGE_BLIND_TEXT = ("Alert storage is failing: VesselStack cannot save its ale
                       "or repeated. Run: sudo vesselstackctl doctor")
 STORAGE_OK_TEXT = "Alert storage is working again."
 MIN_REANNOUNCE_S = 1800   # a fresh alert with the same key is not announced again within 30 minutes of the last announcement
+# NMEA 2000 delivery (vesselstack-can-delivery.py, docs/REFERENCE.md "NMEA 2000 delivery check"): raised only after this many
+# consecutive runs found frames on the bus that Signal K did not take in, and then held this long. One good run
+# resets the count; a quiet bus, a stopped Signal K or "cannot tell" neither counts nor clears.
+N2K_STRIKES = 3
+N2K_HOLD_S = 300
+N2K_HELPER = "vesselstack-can-delivery.py"   # installed beside this script
+N2K_OK_TEXT = "NMEA 2000 data is reaching Signal K again."
+N2K_GOOD = frozenset({"delivered", "partial", "alternative"})
 BACKUP_LAST_FILE = "/var/lib/vesselstack/backup-last.json"
 RESUME_PENDING_FILE = "/var/lib/vesselstack/resume-pending"   # written by vesselstackctl before it stops the stack; main() prefixes $SYSTEM_ROOT
 RESUME_PENDING_AFTER_S = 15 * 60
@@ -168,6 +176,23 @@ def backup_state_is_running(active_state: str) -> bool:
 class Io:
     resume_file = RESUME_PENDING_FILE
     runtime_dir: str | None = RUNTIME_DIR
+    n2k_helper = str(Path(__file__).resolve().with_name(N2K_HELPER))
+    _n2k_module: Any = None
+
+    def n2k_delivery(self, settings: dict[str, str]) -> dict[str, Any] | None:
+        """One passive NMEA 2000 delivery check (it only listens and reads); None when the helper is not installed."""
+        if self._n2k_module is None:
+            import importlib.util
+            try:
+                spec = importlib.util.spec_from_file_location("vesselstack_can_delivery", self.n2k_helper)
+                if spec is None or spec.loader is None:
+                    return None
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            except OSError:
+                return None
+            self._n2k_module = module
+        return self._n2k_module.check(settings, self._n2k_module.Io())
 
     def now(self) -> float:
         return time.time()
@@ -917,6 +942,34 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 elif refused is False and state.get("signalk_auth_required"):
                     state.pop("signalk_auth_required", None)
                     events.append((f"signalk-auth-ok:{iso(now)}", "Signal K data reads work again: the read token is accepted."))
+
+    # Signal K can answer (and other sources keep the stale-data check happy) while its CAN connection is silent.
+    # The owner's existing Signal K too, when SIGNALK_URL is on this computer (the helper checks that first).
+    if settings.get("SOCKETCAN_ENABLE") == "true" and (settings.get("SIGNALK_MODE") or "existing") in {"docker", "native", "existing"} \
+            and "signalk" not in disabled(settings):
+        families.add("n2k")
+        with probes.guard("nmea 2000 delivery"):
+            holder = state.get("n2k") if isinstance(state.get("n2k"), dict) else {}
+            state["n2k"] = holder
+            strikes = holder.get("strikes")
+            strikes = strikes if type(strikes) is int and 0 <= strikes <= 10000 else 0
+            result = None if paused or probes.expired() else io.n2k_delivery(settings)
+            verdict = result.get("verdict") if isinstance(result, dict) else None
+            if verdict in N2K_GOOD:
+                strikes = 0
+                conds["n2k"] = Cond(False, "", N2K_OK_TEXT)
+            elif verdict == "not_delivered":
+                strikes = min(strikes + 1, 10000)
+                if strikes >= N2K_STRIKES:
+                    conds["n2k"] = Cond(True, f"{str(result.get('summary') or 'NMEA 2000 data is not reaching Signal K')[:600]}. "
+                                              "Nothing was restarted. Run: sudo vesselstackctl doctor", N2K_OK_TEXT, N2K_HOLD_S)
+                else:
+                    keep("n2k")
+            else:
+                keep("n2k")   # a quiet bus, a stopped or starting Signal K, a backup, or "cannot tell"
+            holder["strikes"] = strikes
+    else:
+        state.pop("n2k", None)
 
     stale_min = positive_int(settings.get("ALERT_STALE_DATA_MINUTES", "15"), 15)
     low = decimal(settings.get("ALERT_BATTERY_LOW_V", ""))

@@ -393,6 +393,13 @@ Everyday commands:
                                Assistant has no owner account yet). --wait first re-checks
                                only the service health every 5 s (default 180 s, 1-3600)
                                while services are still starting, then runs doctor once
+  nmea2000 check [--json] | verify [--json] [--samples N] [--interval SECONDS] [--window SECONDS]
+                               Listen passively to the SocketCAN interface (receive only) and
+                               check that Signal K updates its NMEA 2000 values, in every
+                               Signal K mode. verify runs up to 3 checks (1-5) 10 s apart and
+                               prints a receipt: exit 0 PASS or NOT APPLICABLE, 4 DEGRADED,
+                               3 NOT VERIFIED (a quiet bus or no evidence is never a pass).
+                               Never restarts anything
   logs [chat|telegram|indexer|control|displays|containers|all]
                                Show recent diagnostic logs (default: all)
   version                      Print installed and command versions
@@ -5330,6 +5337,123 @@ check_signalk_datapath() {
     return 0
 }
 
+# NMEA 2000 delivery (docs/REFERENCE.md "NMEA 2000 delivery check"). Signal K can keep answering, and other sources keep
+# writing to InfluxDB, while its CAN connection has gone silent: the checks above cannot see that. The helper
+# listens passively (receive only) to the SocketCAN interface for a few seconds and compares the message types
+# it carries with the Signal K values they should update. Never a FAIL and never a restart. It runs as the
+# service user with a clean environment; the read token reaches it on standard input, never as an argument.
+# Every Signal K mode is covered, an existing one of the owner's too, but only at an address of this computer.
+
+# can_delivery_applies: true when SocketCAN is on and a Signal K (managed or the owner's existing one) is in use.
+can_delivery_applies() {
+    [ "${SOCKETCAN_ENABLE:-false}" = true ] || return 1
+    case "${SIGNALK_MODE:-existing}" in docker|native|existing) ;; *) return 1 ;; esac
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,signalk,*) return 1 ;; esac
+    return 0
+}
+
+# can_delivery_run TIMEOUT check|verify [HELPER OPTIONS]: runs the helper as the service user with only the settings
+# it needs and the read token on standard input, and returns the helper's exit status (124 when it timed out,
+# 126 when it could not be started). The entry point for install, upgrade and restore flows: see
+# docs/REFERENCE.md "NMEA 2000 delivery check". It only reads; it never restarts anything.
+can_delivery_run() {
+    local limit=$1 user=${VESSELSTACK_USER:-boat} started='' addresses='' rc=0
+    shift
+    if [ "${SIGNALK_MODE:-existing}" = docker ]; then
+        # Only the start time: a container that started moments ago has not opened its CAN connection yet.
+        started=$(timeout 10 docker inspect -f '{{.State.StartedAt}}' vesselstack-signalk 2>/dev/null || true)
+    fi
+    # This computer's addresses, so a SIGNALK_URL with one of them counts as this computer (no name is resolved).
+    addresses=$(ha_influx_local_addresses)
+    local -a cmd=(env -i "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        "SOCKETCAN_ENABLE=true" "SOCKETCAN_INTERFACE=${SOCKETCAN_INTERFACE:-can0}" "SIGNALK_MODE=${SIGNALK_MODE:-existing}" \
+        "SIGNALK_URL=${SIGNALK_URL:-}" "VESSELSTACK_DATA=${VESSELSTACK_DATA:-}" "VESSELSTACK_ROOT=${VESSELSTACK_ROOT:-}" \
+        "VESSELSTACK_SYSTEM_ROOT=${SYSTEM_ROOT:-}" "VESSELSTACK_DISABLED_COMPONENTS=${VESSELSTACK_DISABLED_COMPONENTS:-}" \
+        "VESSELSTACK_SIGNALK_STARTED_AT=$started")
+    [ -z "${addresses// /}" ] || cmd+=("VESSELSTACK_LOCAL_ADDRESSES=$addresses")
+    cmd+=(python3 -I "$LIBEXEC_DIR/vesselstack-can-delivery.py" "$@" --token-stdin)
+    if [ "$(id -u)" -eq 0 ]; then
+        if command -v runuser >/dev/null 2>&1; then
+            cmd=(runuser -u "$user" -- "${cmd[@]}")
+        elif command -v setpriv >/dev/null 2>&1; then
+            cmd=(setpriv --reuid="$user" --regid="$user" --init-groups -- "${cmd[@]}")
+        else
+            return 126
+        fi
+    fi
+    # `nmea2000` runs under the lifecycle lock, and install.sh calls it with the lock it holds. The helper runs as the
+    # service user and never needs that root-held descriptor: it is closed for the helper only (env -i clears the
+    # variable, not the open descriptor). The lock stays held by this process.
+    (
+        lock_fd=${VESSELSTACK_LIFECYCLE_LOCK_FD:-}
+        if [[ $lock_fd =~ ^[0-9]{1,4}$ ]] && [ "$lock_fd" -ge 3 ]; then exec {lock_fd}>&-; fi
+        printf '%s' "${SIGNALK_READ_TOKEN:-}" | timeout "$limit" "${cmd[@]}"
+    ) || rc=$?
+    return "$rc"
+}
+
+check_can_delivery() {
+    can_delivery_applies || return 0
+    if [ ! -r "$LIBEXEC_DIR/vesselstack-can-delivery.py" ]; then
+        printf 'WARN the NMEA 2000 delivery check is missing (%s). Fix: rerun the installer\n' "$LIBEXEC_DIR/vesselstack-can-delivery.py" >&2
+        return 0
+    fi
+    if ! can_delivery_run 40 check --window 5; then
+        printf 'INFO NMEA 2000 delivery could not be checked (the check did not finish)\n'
+    fi
+    return 0
+}
+
+# vesselstackctl nmea2000 check | verify [--json] [--samples N] [--interval SECONDS] [--window SECONDS]
+# verify prints a receipt and exits 0 PASS or NOT APPLICABLE, 4 DEGRADED, 3 NOT VERIFIED. A missing helper or a
+# check that did not finish is NOT VERIFIED too: an install or upgrade never passes silently without data.
+# Any other status (1 for a pending restore, 75 for a busy lifecycle lock) means the check did not run.
+nmea2000_command() {
+    local action=${1:-} rc=0 arg
+    case "$action" in
+        check|verify) shift ;;
+        *) echo "Usage: vesselstackctl nmea2000 check | verify [--json] [--samples N] [--interval SECONDS] [--window SECONDS]" >&2
+            return 2 ;;
+    esac
+    for arg in "$@"; do
+        case "$arg" in
+            --json|--samples|--interval|--window|[0-9]*) ;;
+            *) echo "Unknown option: $arg" >&2; return 2 ;;
+        esac
+    done
+    if [ "$action" = check ] && [ $# -gt 0 ] && [ "$*" != --json ]; then
+        echo "nmea2000 check takes only --json" >&2
+        return 2
+    fi
+    if ! can_delivery_applies; then
+        if [ "$action" = verify ]; then
+            echo "NMEA 2000 delivery receipt: NOT APPLICABLE (SocketCAN is off or Signal K is not used)"
+        else
+            echo "NMEA 2000 delivery not checked: SocketCAN is off or Signal K is not used"
+        fi
+        return 0
+    fi
+    if [ ! -r "$LIBEXEC_DIR/vesselstack-can-delivery.py" ]; then
+        printf '%s (the check is missing: %s; rerun the installer)\n' \
+            "$([ "$action" = verify ] && echo 'NMEA 2000 delivery receipt: NOT VERIFIED' || echo 'NMEA 2000 delivery not checked')" \
+            "$LIBEXEC_DIR/vesselstack-can-delivery.py" >&2
+        return 3
+    fi
+    if [ "$action" = check ]; then
+        can_delivery_run 40 check --window 5 "$@" || rc=$?
+        [ "$rc" -eq 0 ] || echo "NMEA 2000 delivery could not be checked (the check did not finish)" >&2
+        return "$rc"
+    fi
+    # At most 5 checks of 30 s with two 8 s Signal K reads each, and 4 pauses of 60 s: 600 s bounds every case.
+    can_delivery_run 600 verify "$@" || rc=$?
+    case "$rc" in
+        0|3|4) return "$rc" ;;
+        2) return 2 ;;
+        *) echo "NMEA 2000 delivery receipt: NOT VERIFIED (the check did not finish; nothing was restarted)" >&2
+            return 3 ;;
+    esac
+}
+
 # An available proxy and adapter do not prove that a given device is in range.
 check_bluetooth_proxy() {
     local service=$1 label=$2 uid=$3 unit="vesselstack-bluetooth@$3.service"
@@ -6475,6 +6599,7 @@ doctor_stack() {
     disk_usage_warning
     check_signalk_data_dir || failed=1
     check_signalk_datapath
+    check_can_delivery
     check_marine_bundle
     check_homeassistant_bind
     check_bluetooth_proxy homeassistant "Home Assistant" 0
@@ -7315,7 +7440,8 @@ restore_helper_map() {
         ../common/env_file.py "$LIBEXEC_DIR/env_file.py" 0644 \
         lib/restore_journal.py "$LIBEXEC_DIR/restore_journal.py" 0755 \
         vesselstack-alerts.py "$LIBEXEC_DIR/vesselstack-alerts.py" 0755 \
-        socketcan-link.py "$LIBEXEC_DIR/socketcan-link.py" 0755
+        socketcan-link.py "$LIBEXEC_DIR/socketcan-link.py" 0755 \
+        vesselstack-can-delivery.py "$LIBEXEC_DIR/vesselstack-can-delivery.py" 0755
 }
 
 restore_external_candidates() {
@@ -7349,7 +7475,7 @@ restore_external_candidates() {
     for p in "$SBIN_DIR/vesselstackctl" "$SBIN_DIR/vesselstack-firewall" "$SBIN_DIR/vesselstack-update" \
         "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" \
         "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/restore_journal.py" \
-        "$LIBEXEC_DIR/socketcan-link.py" \
+        "$LIBEXEC_DIR/socketcan-link.py" "$LIBEXEC_DIR/vesselstack-can-delivery.py" \
         "$SYSTEM_ROOT/etc/vesselstack/update.env" "$AGENT_STORE"; do
         printf '%s\n' "$p"
     done
@@ -7638,6 +7764,9 @@ restore_sync_system_files() {
             # the installed copy: a unit file left in place (an archive without unit files) may still start with it.
             socketcan-link.py)
                 restore_journal_has_path "$journal" "$target" && [ -e "$scripts/$source" ] || continue ;;
+            # Added after 0.22.1: a journal from an earlier release has no copy of it, so it is left alone then.
+            vesselstack-can-delivery.py)
+                restore_journal_has_path "$journal" "$target" || continue ;;
         esac
         restore_journal_has_path "$journal" "$target" || return 1
         restore_external_validate_path "$target" || return 1
@@ -10904,7 +11033,8 @@ uninstall_stack() {
         "$SYSTEMD_DIR/vesselstack-control-panel.service" "$SBIN_DIR/vesselstackctl"
     rm -f -- "$SYSTEMD_DIR/vesselstack-firewall.service" "$SYSTEMD_DIR/vesselstack-firewall-early.service" "$SYSTEMD_DIR/vesselstack-homepage-refresh.service" "$SYSTEMD_DIR/vesselstack-resume.service" "$SBIN_DIR/vesselstack-firewall" \
         "$SBIN_DIR/vesselstack-update" "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" "$LIBEXEC_DIR/restore_journal.py" \
-        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/socketcan-link.py"
+        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/socketcan-link.py" \
+        "$LIBEXEC_DIR/vesselstack-can-delivery.py"
     rmdir -- "$LIBEXEC_DIR" 2>/dev/null || true
     # The drop-in configure-hardware.sh writes with SIGNALK_MODE=existing (the unit was disabled without a stop).
     rm -f -- "$SYSTEMD_DIR/vesselstack-socketcan.service.d/50-vesselstack-keep-can-link.conf"
@@ -11393,6 +11523,7 @@ case "$command" in
     doctor) doctor_command "$@" ;;
     claim) claim_command "$@" ;;
     signalk-token) signalk_token_command "$@"; exit $? ;;
+    nmea2000) nmea2000_command "$@"; exit $? ;;
     alerts) alerts_command "$@" ;;
     agent-write) agent_write_command "$@"; exit $? ;;
     remote) remote_command "$@" ;;

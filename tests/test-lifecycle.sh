@@ -737,8 +737,10 @@ sed -i 's/^SIGNALK_MODE=existing$/SIGNALK_MODE=docker/' "$APP_ROOT/config/vessel
 run_ctl restart >/dev/null 2>&1 || { echo 'docker-mode restart with SocketCAN failed' >&2; exit 1; }
 down_line=$(grep -n -m1 '^docker compose.* down$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
 can_line=$(grep -n -m1 '^systemctl stop vesselstack-socketcan.service$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
-[ -n "$down_line" ] && [ -n "$can_line" ] && [ "$down_line" -lt "$can_line" ] || {
-    echo 'docker-mode restart no longer stops vesselstack-socketcan.service after the containers' >&2; exit 1; }
+if [ -z "$down_line" ] || [ -z "$can_line" ] || [ "$down_line" -ge "$can_line" ]; then
+    echo 'docker-mode restart no longer stops vesselstack-socketcan.service after the containers' >&2
+    exit 1
+fi
 cp -p "$TEST_ROOT/vesselstack.env.before-can" "$APP_ROOT/config/vesselstack.env"
 # A backup killed right after `compose down` leaves the record naming what was running (the fake docker lists six
 # services), and `resume` starts exactly those and removes the record.

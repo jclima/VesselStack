@@ -2146,6 +2146,16 @@ install_marker_begin
 # A first installation, also one resumed after a failure, and never one run by a restore.
 install_fresh=0
 if grep -qx 'from=none' "$INSTALL_MARKER" && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then install_fresh=1; fi
+# The release this run started from and the backup taken before it, for the NMEA 2000 receipt at the end
+# (n2k_receipt_step): the marker is gone by then.
+install_from=none install_backup=
+while IFS='=' read -r marker_key marker_value || [ -n "$marker_key" ]; do
+    case "$marker_key" in
+        from) install_from=$marker_value ;;
+        backup) install_backup=$marker_value ;;
+    esac
+done <"$INSTALL_MARKER"
+unset marker_key marker_value
 
 if [ "$START" -eq 1 ]; then
     # Reconcile before managed data ownership repair or native installation can
@@ -2864,6 +2874,8 @@ install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/vesselstack-alerts.py" "$LI
 # down. It is outside the application folder because the unit starts before a boot-time restore puts that folder back.
 # Installed before configure-hardware.sh renders the unit (it refuses to render without it).
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/socketcan-link.py" "$LIBEXEC_DIR/socketcan-link.py"
+# Passive NMEA 2000 delivery check: run by vesselstackctl doctor and by the opt-in alerts (docs/REFERENCE.md "NMEA 2000 delivery check").
+install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/vesselstack-can-delivery.py" "$LIBEXEC_DIR/vesselstack-can-delivery.py"
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-firewall.service.in" \
     > "$SYSTEMD_DIR/vesselstack-firewall.service"
@@ -3065,6 +3077,8 @@ done
     env_line SIGNALK_MARINE_BUNDLE "$SIGNALK_MARINE_BUNDLE"
     env_line VESSELSTACK_DISABLED_COMPONENTS "$VESSELSTACK_DISABLED_COMPONENTS"
     env_line SOCKETCAN_ENABLE "$SOCKETCAN_ENABLE"
+    # The alerts' NMEA 2000 delivery check listens on this interface.
+    env_line SOCKETCAN_INTERFACE "$SOCKETCAN_INTERFACE"
     env_line DISPLAYS_ENABLE "$DISPLAYS_ENABLE"
     env_line VESSELSTACK_ACCESS_MODE "$VESSELSTACK_ACCESS_MODE"
 } >> "$boat_chat_temp"
@@ -4117,12 +4131,85 @@ account_setup_step() {
 }
 # END account-setup
 
+# BEGIN n2k-receipt
+# One bounded, passive NMEA 2000 delivery receipt after the stack has started (docs/REFERENCE.md "NMEA 2000 delivery
+# check"): `vesselstackctl nmea2000 verify` with its default 3 checks, under the lifecycle lock this installer already
+# holds (VESSELSTACK_LIFECYCLE_LOCK_FD, so it never waits). It runs after the install-in-progress marker is removed:
+# the installation or update has finished and is kept, whatever the receipt says. It only reports. It never fails,
+# rolls back or restores, never starts or restarts anything (the owner's own Signal K least of all), sends no CAN
+# frame and changes no setting. No data is never a pass.
+# Arguments: FROM (the release this run started from, or none), BACKUP (the pre-update backup; empty when none was
+# taken), FINISHED (1 when the installation finished).
+n2k_receipt_step() {
+    local from=${1:-none} backup=${2:-} finished=${3:-0}
+    local ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl}
+    local limit=${VESSELSTACK_N2K_RECEIPT_TIMEOUT:-180} rc=0 cycled=0 reason=''
+    # The same rule as vesselstackctl can_delivery_applies.
+    if [ "${SOCKETCAN_ENABLE:-false}" != true ] || component_disabled signalk \
+        || ! [[ ${SIGNALK_MODE:-existing} =~ ^(docker|native|existing)$ ]]; then
+        echo "NMEA 2000 delivery receipt: NOT APPLICABLE (SocketCAN is off or Signal K is not used)"
+        return 0
+    fi
+    # A restore runs this installer inside its own time limit and readiness check, where a slow receipt could
+    # only do harm: it is left to the owner.
+    if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then
+        echo "NMEA 2000 delivery receipt: NOT VERIFIED (not checked during a restore). Once it has finished, with engines or instruments on: sudo vesselstackctl nmea2000 verify"
+        return 0
+    fi
+    if [ "$finished" -ne 1 ]; then
+        echo "NMEA 2000 delivery receipt: NOT VERIFIED (the installation has not finished, so nothing was checked)"
+        return 0
+    fi
+    # 0.22.1 and older stopped vesselstack-socketcan.service for the backup an update takes, which took the CAN
+    # interface down and up once before this release was installed (CHANGELOG "Operational impact"). Said, not assumed
+    # harmless: the owner's own Signal K may have lost its NMEA 2000 data since then.
+    if [ "${SIGNALK_MODE:-existing}" = existing ] && [ -n "$backup" ] && [[ $from =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        && [ "$(printf '%s\n' "$from" 0.22.1 | sort -V | head -n 1)" = "$from" ]; then
+        cycled=1
+        echo "NOTE: VesselStack $from took the backup before this update, and that took the CAN interface down and up once. Your own Signal K server may have stopped receiving NMEA 2000 data since then. The receipt below checks it."
+    fi
+    [[ $limit =~ ^[1-9][0-9]{0,2}$ ]] && [ "$limit" -le 600 ] || limit=180
+    if [ -x "$ctl" ]; then
+        echo "Checking that NMEA 2000 data reaches Signal K (listens only, sends nothing; usually under a minute)..."
+        env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+            VESSELSTACK_SYSTEM_ROOT="${SYSTEM_ROOT:-}" timeout -k 10 "$limit" "$ctl" nmea2000 verify </dev/null || rc=$?
+    else
+        rc=127
+    fi
+    # vesselstackctl nmea2000 verify: 0 PASS or NOT APPLICABLE, 3 NOT VERIFIED, 4 DEGRADED (it printed the receipt).
+    # Anything else means the check did not run or finish: 1 a pending restore or a lock error, 2 usage, 75 a busy
+    # lifecycle lock, 124 or 137 this time limit, 126 or 127 no vesselstackctl to run.
+    case "$rc" in
+        0) return 0 ;;
+        3|4) ;;
+        75) reason="another VesselStack operation held the lifecycle lock" ;;
+        124|137) reason="it did not finish within $limit s" ;;
+        126|127) reason="vesselstackctl could not be run" ;;
+        *) reason="the check did not run (exit $rc)" ;;
+    esac
+    if [ -n "$reason" ]; then
+        echo "NMEA 2000 delivery receipt: NOT VERIFIED ($reason; nothing was restarted). With engines or instruments on, run: sudo vesselstackctl nmea2000 verify"
+    fi
+    if [ "$rc" -eq 4 ]; then
+        echo "WARNING: NMEA 2000 data is not reaching Signal K (receipt DEGRADED above). The installation finished and is kept. Do not restore or roll back for this: an older release takes the CAN interface down and up again. Nothing was restarted." >&2
+    else
+        echo "The installation finished and is kept; this receipt does not change that."
+    fi
+    if [ "$cycled" -eq 1 ]; then
+        echo "Recovery: with engines or instruments on, check that your Signal K shows fresh NMEA 2000 data. If it has stopped, restart your own Signal K server yourself, and only when the boat is docked and a pause of its data is safe. VesselStack does not restart it. Then check again: sudo vesselstackctl nmea2000 verify"
+    fi
+    return 0
+}
+# END n2k-receipt
+
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true
     component_disabled homeassistant && firstrun_ha_enabled=false
     firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
     account_setup_step "$install_fresh"
     signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
+    # After the services started and the marker is gone (with InfluxDB failed the run is unfinished: not checked).
+    n2k_receipt_step "$install_from" "$install_backup" "$([ "$influx_failed" -eq 0 ] && echo 1 || echo 0)" || true
     if [ "$firstrun_ha_enabled" = true ]; then
         echo "Optional: ready-made Home Assistant sensors and a dashboard for this boat: sudo vesselstackctl ha-setup plan (then apply). Never run automatically."
     fi

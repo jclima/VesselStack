@@ -142,8 +142,11 @@ else still starts, and `sudo vesselstackctl status` shows SocketCAN as
 `attention`. A new `SOCKETCAN_BITRATE` is applied only when the interface comes
 up from down. With `SIGNALK_MODE=existing`, `vesselstackctl stop`, `restart`,
 backups, updates and uninstall leave the interface up. The first update from
-0.22.1 or older still takes it down and up once: check your Signal K server's
-NMEA 2000 data afterwards, with the instruments on. See the
+0.22.1 or older still takes it down and up once. The installer then says so
+and runs the NMEA 2000 delivery receipt. If it is not `PASS`, check your Signal
+K server's NMEA 2000 data with the instruments on, and restart that server
+yourself only when the boat is docked
+([receipt](REFERENCE.md#nmea-2000-delivery-check)). See the
 [changelog](../CHANGELOG.md#fixed-nmea-2000-stopped-reaching-an-existing-signal-k-server-after-a-backup-or-update).
 
 ## 1. Release signing with an SSH signing key

@@ -75,7 +75,9 @@ check_start_steps() {
     local start_n pre_n
     start_n=$(grep -n '^ExecStart=' "$UNIT" | cut -d: -f1)
     pre_n=$(grep -n '^ExecStartPre=' "$UNIT" | tail -1 | cut -d: -f1)
-    [ -n "$pre_n" ] && [ "$pre_n" -lt "$start_n" ] || fail "$1 modprobe/create lines must come before ExecStart"
+    if [ -z "$pre_n" ] || [ "$pre_n" -ge "$start_n" ]; then
+        fail "$1 modprobe/create lines must come before ExecStart"
+    fi
     grep -qx 'Restart=on-failure' "$UNIT" || fail "$1 Restart setting changed"
     grep -qx 'RestartPreventExitStatus=3' "$UNIT" || fail "$1 unit retries a settings mismatch forever"
     case "$3" in
